@@ -373,7 +373,7 @@ prazo (dias)    = total ÷ (horas produtivas/dia × pessoas)
 
 ## Ponte com o Gestor Diametro (ida)
 
-O botão **Enviar ao Gestor** gera um pacote de execução no formato da entrada de pacotes do Gestor:
+O botão **Gestor ⇄** gera um pacote de execução no formato da entrada de pacotes do Gestor:
 
 - **Estimativa → projeto** (código EC, cliente pelo nome, início e entrega do cronograma).
 - **Demanda → fase**, com as datas da demanda no cronograma.
@@ -381,3 +381,14 @@ O botão **Enviar ao Gestor** gera um pacote de execução no formato da entrada
 - **Aditivo aprovado → fase própria.** Os IDs são fixos (`ec-<estimativa>-<demanda>-<passo>`): reenviar só acrescenta o que é novo.
 
 No Gestor: **Dados › Pacotes do EstimaCerto**, carregue o .json ou cole o pacote. Ele aparece no topo para revisar e só grava em **Aplicar**. Cada tarefa leva `estimaCerto:{est,dem,linhas}` para a volta (horas registradas no Gestor → coluna Real).
+
+## Ponte com o Gestor Diametro (volta das horas)
+
+No mesmo botão **Gestor ⇄**, seção *Trazer as horas de volta*: importe o backup do Gestor (**Dados › Exportar backup**). O EstimaCerto lê só as tarefas e os registros do projeto `ec-<estimativa>` e não guarda nada além das somas.
+
+- Registro em tarefa de um passo → coluna **Real** desse passo.
+- Registro na tarefa de "Passos curtos" → dividido entre os passos pelo estimado.
+- Registro em tarefa criada à mão numa fase da estimativa → "real sem passo" da demanda.
+- Registro no projeto sem tarefa → só informado, não entra em nenhum passo.
+- Reimportar substitui o realizado dos passos que vierem no arquivo: não soma em dobro com o CSV do Toggl (o Gestor também envia os registros ao Toggl).
+- O resumo mostra as horas por pessoa. As horas alimentam a aba Calibração.

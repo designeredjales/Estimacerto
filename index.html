@@ -287,7 +287,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
           <button class="btn" id="btnToggl">Toggl</button>
           <button class="btn" id="btnZoho">Orçamento Zoho Invoice</button>
           <button class="btn" id="btnZProj">Zoho Projects</button>
-          <button class="btn" id="btnGestor" title="Gera o pacote de execução para a entrada de pacotes do Gestor Diametro">Enviar ao Gestor</button>
+          <button class="btn" id="btnGestor" title="Envia a estimativa ao Gestor Diametro e traz de volta as horas registradas lá">Gestor ⇄</button>
           <button class="btn" id="btnProposta">Proposta premium</button>
           <button class="btn" id="btnIA">Assistente IA</button>
         </div>
@@ -1254,7 +1254,7 @@ function renderEstCorpo(){
         ${d.linhas.length?`<button class="btn" data-dmod="${di}" title="Guardar esta demanda como modelo reutilizável">Salvar como modelo</button>`:""}
       </div>
       `}
-      <div class="sub"><span class="muted">${d.recolhida?`<button class="btn sm noprint" data-drec="${di}">▸ Mostrar ${d.linhas.length} linha${d.linhas.length===1?"":"s"}${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}</button>`:`${d.linhas.length} linhas${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}`}</span><span>${d.realSemPasso?`<span class="so-int muted" title="Lançamentos do Toggl desta demanda sem passo reconhecido">real sem passo <b>${hm(d.realSemPasso)}</b> · </span>`:""}${d.linhas.some(temReal)?`<span class="so-int muted">real <b>${hm(d.linhas.reduce((x,l)=>x+(temReal(l)?+l.real:0),0)+(+d.realSemPasso||0))}</b> · </span>`:""}Subtotal <b>${hm(r.porDem[di])}</b> (${hrs(r.porDem[di])})${disc?' <span class="pill w">não contabilizada</span>':""}</span></div>
+      <div class="sub"><span class="muted">${d.recolhida?`<button class="btn sm noprint" data-drec="${di}">▸ Mostrar ${d.linhas.length} linha${d.linhas.length===1?"":"s"}${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}</button>`:`${d.linhas.length} linhas${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}`}</span><span>${d.realSemPasso?`<span class="so-int muted" title="Lançamentos do Toggl ou do Gestor desta demanda sem passo reconhecido">real sem passo <b>${hm(d.realSemPasso)}</b> · </span>`:""}${d.linhas.some(temReal)?`<span class="so-int muted">real <b>${hm(d.linhas.reduce((x,l)=>x+(temReal(l)?+l.real:0),0)+(+d.realSemPasso||0))}</b> · </span>`:""}Subtotal <b>${hm(r.porDem[di])}</b> (${hrs(r.porDem[di])})${disc?' <span class="pill w">não contabilizada</span>':""}</span></div>
     </div>`;
   }).join("")||'<div class="card empty">Nenhuma demanda. Crie uma, importe um XMind ou carregue o exemplo.</div>';
   if(est.demandas.length>1){const tod=est.demandas.every(d=>d.recolhida);
@@ -3942,23 +3942,70 @@ function pacoteGestor(agrupar){
   return {id:`${pid}-${Date.now()}`,titulo:`EstimaCerto · ${nomeProj}`,descricao:`${fasesG.length} demanda(s) viram fases e ${tarefas.length} tarefa(s) com horas, prazo do cronograma e responsável. Entrega prevista ${fmtD(cr.entrega)}.`,
     criadoEm:new Date().toISOString(),origem:"EstimaCerto",versaoPacote:1,itens:[projeto,...tarefas],resumo:{fases:fasesG.length,tarefas:tarefas.length,horas:hTot}};
 }
+// Volta: horas registradas no Gestor (cronômetro, Pomodoro ou lançamento manual) → coluna Real.
+// Aceita o backup do Gestor (Dados › Exportar backup) ou um arquivo só de horas ({tarefas, registros}).
+// Lê no navegador só tarefas e registros deste projeto (ec-<estimativa>); nada mais do backup é guardado.
+// Como no CSV do Toggl, reimportar substitui o realizado dos passos que vierem no arquivo (não soma em dobro).
+function importarHorasGestor(txt){
+  let g; try{g=JSON.parse(txt)}catch(e){throw new Error("Arquivo não é JSON. Use o backup do Gestor (Dados › Exportar backup).")}
+  const tarefas=Array.isArray(g&&g.tarefas)?g.tarefas:null, regs=Array.isArray(g&&g.registros)?g.registros:null;
+  if(!tarefas||!regs) throw new Error("O arquivo não traz tarefas e registros de tempo do Gestor.");
+  const pid="ec-"+est.id, pre=pid+"-";
+  const demPor=Object.fromEntries(est.demandas.map(d=>[demKey(d),d]));
+  const tPor=new Map(tarefas.filter(t=>t&&t.id&&(t.projetoId===pid||String(t.id).startsWith(pre))).map(t=>[t.id,t]));
+  const alvo=t=>{ // {d, linhas[]} a partir do vínculo gravado na ida ou do próprio id
+    const ec=t.estimaCerto, faseDem=t.faseId&&String(t.faseId).startsWith(pre)?demPor[String(t.faseId).slice(pre.length)]:null;
+    if(ec&&ec.est===est.id&&demPor[ec.dem]){const d=demPor[ec.dem];return {d,linhas:(ec.linhas||[]).map(i=>d.linhas[i]).filter(Boolean)}}
+    const m=String(t.id).startsWith(pre)?/^([^-]+)-(\d+|curtos)$/.exec(String(t.id).slice(pre.length)):null;
+    if(m&&demPor[m[1]]){const d=demPor[m[1]];return {d,linhas:/^\d+$/.test(m[2])&&d.linhas[+m[2]]?[d.linhas[+m[2]]]:[]}}
+    return faseDem?{d:faseDem,linhas:[]}:null};
+  const porLinha=new Map(), semPasso=new Map(), pessoas={}; let nReg=0, minTot=0, minProj=0;
+  regs.forEach(r=>{
+    const min=+r.minutos||0; if(!(min>0)) return;
+    const t=r.tarefaId&&tPor.get(r.tarefaId);
+    if(!t){if(r.projetoId===pid){nReg++;minTot+=min;minProj+=min} return}
+    const a=alvo(t); nReg++; minTot+=min;
+    const quem=(r.pessoa&&(r.pessoa.nome||r.pessoa))||"—"; pessoas[quem]=(pessoas[quem]||0)+min;
+    if(!a){minProj+=min;return}
+    if(!a.linhas.length){semPasso.set(a.d,(semPasso.get(a.d)||0)+min);return}
+    const pes=a.linhas.map(x=>Math.max(lineMin(x),1)), tot=pes.reduce((x,y)=>x+y,0);
+    a.linhas.forEach((x,k)=>porLinha.set(x,(porLinha.get(x)||0)+min*pes[k]/tot));
+  });
+  if(!tPor.size) return {ok:false,txt:`Este arquivo não tem tarefas desta estimativa. Ela foi enviada ao Gestor (botão Gestor ⇄) e o pacote foi aplicado lá? Se você abriu uma nova versão depois do envio, importe na versão que foi enviada.`};
+  const tocadas=new Set([...porLinha.keys()].map(l=>est.demandas.find(d=>d.linhas.includes(l))).concat([...semPasso.keys()]));
+  tocadas.forEach(d=>{delete d.realSemPasso});
+  porLinha.forEach((min,l)=>{l.real=Math.round(min*10)/10});
+  semPasso.forEach((min,d)=>{d.realSemPasso=Math.round(min*10)/10});
+  est.realImport={fonte:"Gestor",em:Date.now(),min:Math.round(minTot)};
+  persist(); renderEst();
+  const mSem=[...semPasso.values()].reduce((a,b)=>a+b,0);
+  const quem=Object.entries(pessoas).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,v])=>`${k} ${hm(v)}`).join(", ");
+  return {ok:nReg>0, txt:nReg?`${nReg} registro${nReg>1?"s":""} do Gestor (${hm(minTot)}): ${porLinha.size} passo${porLinha.size===1?"":"s"} com realizado em ${tocadas.size} demanda${tocadas.size===1?"":"s"}.`
+    +(mSem?` ${hm(mSem)} em tarefas criadas à mão nas fases ficaram como “real sem passo” da demanda.`:"")
+    +(minProj?` ${hm(minProj)} lançados no projeto sem tarefa da estimativa não entraram em nenhum passo.`:"")
+    +(quem?` Por pessoa: ${quem}.`:""):`As ${tPor.size} tarefas desta estimativa no Gestor ainda não têm horas registradas.`};
+}
 $("#btnGestor").onclick=()=>{
   if(!est.demandas.some(d=>contaExec(d)&&d.linhas.length)) return uiAlert("Sem demandas contabilizadas para enviar ao Gestor.");
   const marcar=pk=>{est.gestorEnvio={em:Date.now(),tarefas:pk.resumo.tarefas};persist()};
   let pk=null;
   const atualizar=()=>{pk=pacoteGestor($("#gpAgr").checked);$("#gpJson").value=JSON.stringify(pk);
     $("#gpRes").innerHTML=`Vai criar no Gestor: <b>1 projeto</b> (${fmtD(pk.itens[0].item.inicio)} → ${fmtD(pk.itens[0].item.fim)}), <b>${pk.resumo.fases} fases</b> (uma por demanda) e <b>${pk.resumo.tarefas} tarefas</b>, somando ${num(pk.resumo.horas)} h.`};
-  abrirModal("Enviar ao Gestor Diametro",`
+  abrirModal("Gestor Diametro · enviar e trazer horas",`
     ${est.status!=="fechada"?'<div class="msg err">A estimativa ainda não está fechada. Dá para enviar, mas o recomendado é fechar antes, para o escopo e a curva ficarem travados.</div>':""}
     ${est.gestorEnvio?`<div class="msg">Já enviado em ${new Date(est.gestorEnvio.em).toLocaleString("pt-BR")}. Reenviar não duplica: o Gestor só acrescenta as fases e tarefas novas, como as de um aditivo aprovado.</div>`:""}
     <p class="muted">Estimativa vira projeto, cada demanda vira fase e cada passo vira tarefa, com as horas estimadas, o prazo do cronograma, o responsável e o “como executar” do banco. Aditivos aprovados entram como fases próprias.</p>
     <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="gpAgr" style="width:auto"> Agrupar os passos de menos de 30 min numa tarefa por demanda</label>
     <p id="gpRes"></p>
     <p class="muted">No Gestor: <b>Dados › Pacotes do EstimaCerto</b>, carregue o arquivo ou cole o pacote. Ele aparece no topo para revisar e só grava quando você clica em Aplicar.</p>
-    <textarea id="gpJson" readonly style="position:absolute;left:-9999px;height:1px"></textarea>`,
+    <textarea id="gpJson" readonly style="position:absolute;left:-9999px;height:1px"></textarea>
+    <h3 style="margin:16px 0 6px">Trazer as horas de volta</h3>
+    <p class="muted" style="margin:0 0 6px">No Gestor: <b>Dados › Exportar backup</b>. Importe o arquivo aqui: as horas registradas em cada tarefa (cronômetro, Pomodoro ou lançamento manual) entram na coluna <b>Real</b> do passo de origem e alimentam a Calibração. Só as tarefas deste projeto são lidas. Reimportar substitui o realizado dos passos que vierem no arquivo, então não soma em dobro com o CSV do Toggl.${est.realImport&&est.realImport.fonte==="Gestor"?` Última importação: ${new Date(est.realImport.em).toLocaleString("pt-BR")}.`:""}</p>
+    <button class="btn" id="gpHoras">Importar horas do Gestor (.json)</button><div id="gpMsg"></div>`,
     [{label:"Baixar pacote (.json)",pri:true,fn:async()=>{await download(JSON.stringify(pk,null,1),`Gestor - ${pk.titulo}.json`,"application/json");marcar(pk)}},
      {label:"Copiar pacote",fn:async()=>{await copiar("gpJson");marcar(pk);uiAlert("Pacote copiado. No Gestor, cole em Dados › Pacotes do EstimaCerto.")}}]);
   $("#gpAgr").onchange=atualizar; atualizar();
+  $("#gpHoras").onclick=()=>pickFile(".json,application/json",async f=>{let r;try{r=importarHorasGestor(await f.text())}catch(e){r={ok:false,txt:e.message}}$("#gpMsg").innerHTML=`<div class="msg ${r.ok?"ok":"err"}">${esc(r.txt)}</div>`});
 };
 
 /* ================= ASSISTENTE IA ================= */
