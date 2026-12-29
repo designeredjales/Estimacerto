@@ -392,3 +392,13 @@ No mesmo botão **Gestor ⇄**, seção *Trazer as horas de volta*: importe o ar
 - Registro no projeto sem tarefa → só informado, não entra em nenhum passo.
 - Reimportar substitui o realizado dos passos que vierem no arquivo: não soma em dobro com o CSV do Toggl (o Gestor também envia os registros ao Toggl).
 - O resumo mostra as horas por pessoa. As horas alimentam a aba Calibração.
+
+## Montagem por pontos
+
+Aba **Montagem**, separada das estimativas de produto, mas no mesmo banco (sincroniza com a nuvem e entra no backup).
+
+- **Banco de montagem:** *módulos* (inferior, aéreo, torre, armário…) são a base; *eventos* (recorte, passagem de tomada, adaptação, módulo especial…) somam tempo por cima. Cada item tem peso em pontos por unidade. Mais os *fatores da obra* (pé-direito, parede fora de prumo, andar sem elevador…), que multiplicam os pontos.
+- **Parâmetros:** minutos por ponto, valor do ponto, custo do montador por hora, horas/dia, montadores por equipe, reserva de risco, deslocamento e comissão padrão.
+- **Orçamento da obra:** pontos, horas de montador, dias de equipe, valor fechado (pontos × valor + reserva + deslocamento), margem sobre o custo do montador e comparativo com a comissão em percentual sobre o valor dos móveis.
+- **Calibração:** em cada obra, registre só os dias e o número de montadores. O minuto por ponto sugerido é a soma das horas reais dividida pela soma dos pontos das obras.
+- **Ponte com o precificador (opcional):** importa a lista do projeto (JSON `{itens:[{cod,qtd}]}` ou CSV `código;quantidade`, com os mesmos códigos do banco de montagem) e exporta um pacote `tipo: "montagem"` com os dois modos de cálculo, `percentual` e `pontos`, para o precificador escolher qual usa.

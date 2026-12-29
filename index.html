@@ -241,6 +241,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
     <button data-tab="tpl">Modelos de demanda</button>
     <button data-tab="cron">Cronograma</button>
     <button data-tab="esc">Escopo</button>
+    <button data-tab="mtg">Montagem</button>
     <button data-tab="cal">Calibração</button>
     <button data-tab="sys">Leitor de System</button>
     <button data-tab="cfg">Parâmetros</button>
@@ -444,6 +445,36 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
     <h2>Aceites e assinaturas</h2>
     <p class="muted">Assinatura eletrônica simples (Lei 14.063/2020): registra nome, CPF/CNPJ, data e hora e a assinatura desenhada, presas a um código de integridade do conteúdo. Se o escopo, as horas ou os valores mudarem depois, o registro mostra “mudou depois”. Para assinatura com certificado ICP-Brasil, use uma plataforma de assinatura.</p>
     <div id="escAceites"></div>
+  </div>
+</section>
+
+<!-- ================= MONTAGEM ================= -->
+<section id="mtg" class="tab">
+  <div class="card">
+    <h2>Orçamento de montagem por pontos</h2>
+    <p class="muted">A base é a <b>quantidade de módulos</b>, cada tipo com seu peso em pontos. Por cima entram os <b>eventos</b> que tomam tempo do montador (recorte, passagem de tomada, adaptação, módulo especial) e os <b>fatores da obra</b>. Resultado: pontos × valor do ponto + reserva + deslocamento, comparado lado a lado com a comissão em percentual. Fica separado das estimativas de produto, no mesmo banco e na mesma nuvem.</p>
+    <div class="toolbar">
+      <label style="flex-direction:row;align-items:center;gap:6px">Obra<select id="mObra" style="width:auto;min-width:220px"></select></label>
+      <button class="btn pri" id="mNova">+ Nova obra</button>
+      <button class="btn" id="mDup">Duplicar</button>
+      <button class="btn" id="mDel">Excluir</button>
+      <span style="flex:1"></span>
+      <button class="btn" id="mImp" title="Lista do precificador: JSON {itens:[{cod,qtd}]} ou CSV código;quantidade">Importar lista do precificador</button>
+      <button class="btn" id="mExp" title="Pacote com pontos, horas, valor por pontos e valor por percentual">Exportar para o precificador</button>
+    </div>
+    <div id="mObraBox"></div>
+  </div>
+  <div class="card">
+    <h2>Calibração da montagem</h2>
+    <p class="muted">O montador não precisa apontar hora por item: basta registrar em cada obra <b>quantos dias</b> ela levou e <b>quantos montadores</b> (foto de chegada e saída no WhatsApp ou a agenda do líder). Com o tempo total das obras e os pontos de cada uma, o EstimaCerto descobre quanto vale o ponto em minutos (soma das horas reais ÷ soma dos pontos). Com umas vinte obras a referência fica segura.</p>
+    <div id="mCalBox"></div>
+  </div>
+  <div class="card">
+    <h2>Banco de montagem</h2>
+    <p class="muted"><b>Módulos</b> são a base da obra; <b>eventos</b> são o que soma tempo por cima. O peso é em pontos por unidade; o tempo equivalente sai do parâmetro “minutos por ponto”. Use o mesmo código do precificador quando ele existir, para a lista entrar direto.</p>
+    <div id="mParBox"></div>
+    <div class="toolbar" style="margin-top:12px"><button class="btn" id="mAddMod">+ Módulo</button><button class="btn" id="mAddEv">+ Evento</button><button class="btn" id="mAddFat">+ Fator da obra</button><button class="btn" id="mReset">Restaurar padrão</button></div>
+    <div id="mBancoBox"></div>
   </div>
 </section>
 
@@ -668,6 +699,33 @@ const MED_PADRAO=[
   {sigla:"pct10",nome:"Pacote de 10 h",tipo:"tempo",min:600,minimo:0,arred:"inteiro"},
   {sigla:"pct50",nome:"Pacote de 50 h",tipo:"tempo",min:3000,minimo:0,arred:"inteiro"},
   {sigla:"pct100",nome:"Pacote de 100 h",tipo:"tempo",min:6000,minimo:0,arred:"inteiro"}];
+// Banco de montagem: peso em pontos por unidade (1 ponto = cfg.minPonto minutos de montador).
+const MONTAGEM_PADRAO={
+  cfg:{minPonto:30,valorPonto:40,custoHora:35,hDia:8,montadores:2,desloc:0,risco:10,comissao:8},
+  itens:[
+    {cod:"MTG-M01",tipo:"modulo",nome:"Módulo inferior / balcão",un:"módulo",pts:2},
+    {cod:"MTG-M02",tipo:"modulo",nome:"Módulo aéreo",un:"módulo",pts:2},
+    {cod:"MTG-M03",tipo:"modulo",nome:"Torre / coluna (forno, despenseiro)",un:"módulo",pts:3},
+    {cod:"MTG-M04",tipo:"modulo",nome:"Armário / roupeiro (por corpo)",un:"corpo",pts:4},
+    {cod:"MTG-M05",tipo:"modulo",nome:"Nicho, gaveteiro ou módulo avulso pequeno",un:"módulo",pts:1},
+    {cod:"MTG-M06",tipo:"modulo",nome:"Painel, ripado ou cabeceira (por peça)",un:"peça",pts:1.5},
+    {cod:"MTG-M07",tipo:"modulo",nome:"Bancada / tampo",un:"peça",pts:1.5},
+    {cod:"MTG-M08",tipo:"modulo",nome:"Porta de correr (por folha)",un:"folha",pts:1.5},
+    {cod:"MTG-E01",tipo:"evento",nome:"Recorte em obra (tomada, tubo, rodapé)",un:"recorte",pts:0.5},
+    {cod:"MTG-E02",tipo:"evento",nome:"Passagem de ponto de tomada / elétrica",un:"ponto",pts:0.5},
+    {cod:"MTG-E03",tipo:"evento",nome:"Adaptação de módulo em obra",un:"adaptação",pts:2},
+    {cod:"MTG-E04",tipo:"evento",nome:"Módulo especial (fora de esquadro, curvo, sob medida na obra)",un:"módulo",pts:3},
+    {cod:"MTG-E05",tipo:"evento",nome:"Iluminação LED (por perfil ou ponto)",un:"ponto",pts:1},
+    {cod:"MTG-E06",tipo:"evento",nome:"Instalação de eletro, cuba ou cooktop",un:"item",pts:1},
+    {cod:"MTG-E07",tipo:"evento",nome:"Regulagem final e acabamento",un:"ambiente",pts:1},
+    {cod:"MTG-E08",tipo:"evento",nome:"Descarga, proteção e limpeza",un:"ambiente",pts:1}],
+  fatores:[
+    {id:"pe",nome:"Pé-direito acima de 2,70 m",mult:1.1},
+    {id:"parede",nome:"Parede irregular / fora de prumo",mult:1.15},
+    {id:"escada",nome:"Andar sem elevador",mult:1.1},
+    {id:"obra",nome:"Obra com outros serviços em andamento",mult:1.1},
+    {id:"complexo",nome:"Projeto de alta complexidade",mult:1.2}],
+  obras:[]};
 function completarDb(){
   const c=db.cfg;
   if(!Array.isArray(c.perfis)||!c.perfis.length) c.perfis=[{id:"pad",nome:"Padrão",custo:45,preco:+c.valor||120}];
@@ -688,6 +746,10 @@ function completarDb(){
   db.processos.forEach(p=>{if(!p.catalogo) p.catalogo="promob"});
   db.modelos.forEach(m=>{if(!m.catalogo) m.catalogo="promob"});
   if(!Array.isArray(db.catSemeados)) db.catSemeados=["promob"];
+  if(!db.montagem||!Array.isArray(db.montagem.itens)) db.montagem=JSON.parse(JSON.stringify(MONTAGEM_PADRAO));
+  db.montagem.cfg=Object.assign({},MONTAGEM_PADRAO.cfg,db.montagem.cfg||{});
+  if(!Array.isArray(db.montagem.fatores)) db.montagem.fatores=JSON.parse(JSON.stringify(MONTAGEM_PADRAO.fatores));
+  if(!Array.isArray(db.montagem.obras)) db.montagem.obras=[];
   Object.entries(SEED_EXTRA).forEach(([cid,lista])=>{
     if(db.catSemeados.includes(cid)) return; db.catSemeados.push(cid);
     if(!db.catalogos.some(c=>c.id===cid)) db.catalogos.push(CATALOGOS_PADRAO.find(c=>c.id===cid));
@@ -4290,7 +4352,147 @@ function pickFile(accept,cb){
     try{await cb(f)}catch(err){uiAlert("Não foi possível importar: "+err.message)}};
   inp.click();
 }
-function render(){renderEst();renderArquivo();renderProc();renderTpl();renderCron();renderEsc();renderCal();renderBench();renderSys();renderCfg()}
+
+/* ================= MONTAGEM (banco por pontos, obras, calibração, ponte com o precificador) ================= */
+let mObraId=null;
+const MTG=()=>db.montagem;
+const mItem=cod=>MTG().itens.find(i=>i.cod===cod);
+const mObra=()=>MTG().obras.find(o=>o.id===mObraId)||null;
+function mCalc(o){
+  const c=MTG().cfg, linhas=(o.itens||[]).map(l=>{const it=mItem(l.cod);return {l,it,pts:(+l.qtd||0)*(it?+it.pts||0:0)}});
+  const base=linhas.reduce((a,x)=>a+x.pts,0), mods=linhas.filter(x=>x.it&&x.it.tipo==="modulo").reduce((a,x)=>a+(+x.l.qtd||0),0);
+  const fats=MTG().fatores.filter(f=>(o.fatores||[]).includes(f.id)), mult=fats.reduce((a,f)=>a*(+f.mult||1),1);
+  const pontos=base*mult, min=pontos*(+c.minPonto||0), equipe=Math.max(1,+o.montadores||+c.montadores||1), hDia=+c.hDia||8;
+  const dias=min/60/(equipe*hDia), valorPts=pontos*(+c.valorPonto||0), reserva=valorPts*(+c.risco||0)/100, desloc=+o.desloc>=0&&o.desloc!==""&&o.desloc!=null?+o.desloc:+c.desloc||0;
+  const fechado=valorPts+reserva+desloc, pct=(+o.valorMoveis||0)*(o.comissao!=null&&o.comissao!==""?+o.comissao:+c.comissao||0)/100;
+  const custo=min/60*(+c.custoHora||0), real=o.real&&+o.real.dias>0?{h:+o.real.dias*(+o.real.montadores||equipe)*(+o.real.hDia||hDia)}:null;
+  if(real) real.minPonto=pontos?real.h*60/pontos:0;
+  return {linhas,base,mods,mult,fats,pontos,min,equipe,dias,valorPts,reserva,desloc,fechado,pct,custo,margem:fechado?(fechado-custo)/fechado:0,real};
+}
+function mNovaObra(nome){const o={id:uid(),nome:nome||"Obra "+(MTG().obras.length+1),cliente:"",data:hoje(),itens:[],fatores:[],valorMoveis:0,comissao:null,montadores:null,desloc:null,real:null,criadoEm:Date.now()};MTG().obras.unshift(o);mObraId=o.id;return o}
+function renderMtg(){
+  if(!$("#mObraBox")) return;
+  const M=MTG(), c=M.cfg; if(!mObra()) mObraId=(M.obras[0]||{}).id||null;
+  $("#mObra").innerHTML=M.obras.length?M.obras.map(o=>`<option value="${o.id}"${o.id===mObraId?" selected":""}>${esc(o.nome)}${o.cliente?" · "+esc(o.cliente):""}${o.real&&+o.real.dias>0?" ✓":""}</option>`).join(""):`<option value="">(nenhuma obra)</option>`;
+  ["mDup","mDel","mExp"].forEach(id=>$("#"+id).disabled=!mObra());
+  const o=mObra();
+  if(!o){$("#mObraBox").innerHTML=`<p class="muted">Crie uma obra para orçar a montagem.</p>`}
+  else{
+    const r=mCalc(o), opt=t=>M.itens.filter(i=>i.tipo===t).map(i=>`<option value="${esc(i.cod)}">${esc(i.cod)} · ${esc(i.nome)} (${num(i.pts,2)} pt/${esc(i.un)})</option>`).join("");
+    const linha=(x,k)=>`<tr><td>${x.it?esc(x.it.cod):`<span class="pill w" title="Código que não está no banco de montagem">${esc(x.l.cod)}</span>`}</td><td>${x.it?esc(x.it.nome):"<span class=muted>fora do banco — cadastre ou troque</span>"}</td><td class="n"><input type="number" min="0" step="1" value="${+x.l.qtd||0}" data-mtq="${k}" style="width:80px"> ${x.it?esc(x.it.un):""}</td><td class="n">${x.it?num(x.it.pts,2):"—"}</td><td class="n">${num(x.pts,1)}</td><td><button class="btn sm" data-mrm="${k}">✕</button></td></tr>`;
+    const tab=t=>{const ls=r.linhas.map((x,k)=>[x,k]).filter(([x])=>t==="modulo"?(x.it&&x.it.tipo==="modulo"):!(x.it&&x.it.tipo==="modulo"));
+      return ls.length?ls.map(([x,k])=>linha(x,k)).join(""):`<tr><td colspan="6" class="muted">${t==="modulo"?"Nenhum módulo ainda.":"Nenhum evento ainda."}</td></tr>`};
+    const dif=r.pct?r.fechado-r.pct:0;
+    $("#mObraBox").innerHTML=`
+    <div class="row">
+      <label style="flex:2;min-width:200px">Obra<input data-mo="nome" value="${esc(o.nome)}"></label>
+      <label style="flex:2;min-width:180px">Cliente / fábrica<input data-mo="cliente" value="${esc(o.cliente)}"></label>
+      <label>Data<input type="date" data-mo="data" value="${esc(o.data||"")}"></label>
+      <label title="Para o comparativo com a comissão em percentual">Valor dos móveis (R$)<input type="number" min="0" step="100" data-mo="valorMoveis" value="${+o.valorMoveis||""}"></label>
+      <label>Comissão (%)<input type="number" min="0" step="0.5" data-mo="comissao" value="${o.comissao??""}" placeholder="${num(c.comissao,1)}"></label>
+      <label>Montadores<input type="number" min="1" step="1" data-mo="montadores" value="${o.montadores??""}" placeholder="${c.montadores}"></label>
+      <label>Deslocamento (R$)<input type="number" min="0" step="10" data-mo="desloc" value="${o.desloc??""}" placeholder="${num(c.desloc,0)}"></label>
+    </div>
+    <h3 style="margin:14px 0 6px">Módulos</h3>
+    <div class="tbl"><table><thead><tr><th style="width:90px">Código</th><th>Item</th><th class="n" style="width:170px">Quantidade</th><th class="n" style="width:80px">Pt/un</th><th class="n" style="width:80px">Pontos</th><th style="width:40px"></th></tr></thead><tbody>${tab("modulo")}</tbody></table></div>
+    <div class="row" style="margin-top:6px"><select id="mSelMod" style="flex:1;min-width:240px"><option value="">+ adicionar módulo…</option>${opt("modulo")}</select></div>
+    <h3 style="margin:14px 0 6px">Eventos</h3>
+    <div class="tbl"><table><thead><tr><th style="width:90px">Código</th><th>Evento</th><th class="n" style="width:170px">Quantidade</th><th class="n" style="width:80px">Pt/un</th><th class="n" style="width:80px">Pontos</th><th style="width:40px"></th></tr></thead><tbody>${tab("evento")}</tbody></table></div>
+    <div class="row" style="margin-top:6px"><select id="mSelEv" style="flex:1;min-width:240px"><option value="">+ adicionar evento…</option>${opt("evento")}</select></div>
+    <h3 style="margin:14px 0 6px">Fatores da obra</h3>
+    <div class="row">${M.fatores.map(f=>`<label style="flex-direction:row;align-items:center;gap:6px;font-weight:400"><input type="checkbox" data-mf="${esc(f.id)}"${(o.fatores||[]).includes(f.id)?" checked":""}> ${esc(f.nome)} <span class="muted">×${num(f.mult,2)}</span></label>`).join("")||`<span class="muted">Nenhum fator cadastrado.</span>`}</div>
+    <div class="kpi" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-top:14px">
+      <div><b>${num(r.pontos,1)}</b><span>pontos${r.mult!==1?` (${num(r.base,1)} × ${num(r.mult,3)})`:""} · ${num(r.mods,0)} módulos</span></div>
+      <div><b>${hm(r.min)}</b><span>de montador (${num(c.minPonto,1)} min/ponto)</span></div>
+      <div><b>${num(Math.ceil(r.dias*2)/2,1)} dia${Math.ceil(r.dias*2)/2===1?"":"s"}</b><span>com ${r.equipe} montador${r.equipe>1?"es":""} · ${num(c.hDia,1)} h/dia</span></div>
+      <div><b>${brl(r.fechado)}</b><span>valor fechado: pontos ${brl(r.valorPts)} + reserva ${num(c.risco,0)}% ${brl(r.reserva)}${r.desloc?` + deslocamento ${brl(r.desloc)}`:""}</span></div>
+      <div><b>${r.pct?brl(r.pct):"—"}</b><span>${r.pct?`pela comissão de ${num(o.comissao!=null&&o.comissao!==""?o.comissao:c.comissao,1)}% sobre ${brl(+o.valorMoveis)}`:"informe o valor dos móveis para comparar"}</span></div>
+      <div><b class="${dif>0?"diff up":dif<0?"diff down":""}">${r.pct?(dif>=0?"+":"−")+brl(Math.abs(dif)):"—"}</b><span>${r.pct?(Math.abs(dif)<r.pct*0.05?"percentual e esforço praticamente iguais":dif>0?"o percentual paga MENOS que o esforço real":"o percentual paga MAIS que o esforço real"):"diferença esforço × percentual"}</span></div>
+      <div><b>${num(r.margem*100,0)}%</b><span>margem sobre o custo do montador (${brl(r.custo)} a ${brl(+c.custoHora)}/h)</span></div>
+    </div>
+    <h3 style="margin:16px 0 6px">Realizado da obra</h3>
+    <div class="row">
+      <label>Dias de montagem<input type="number" min="0" step="0.5" data-mr="dias" value="${o.real?o.real.dias??"":""}"></label>
+      <label>Montadores<input type="number" min="1" step="1" data-mr="montadores" value="${o.real?o.real.montadores??"":""}" placeholder="${r.equipe}"></label>
+      <label>Horas/dia<input type="number" min="1" step="0.5" data-mr="hDia" value="${o.real?o.real.hDia??"":""}" placeholder="${num(c.hDia,1)}"></label>
+      <span class="muted" style="align-self:center">${r.real?`Real: <b>${num(r.real.h,1)} h</b> de montador → <b>${num(r.real.minPonto,1)} min/ponto</b> (padrão ${num(c.minPonto,1)}) · desvio <b class="${r.real.h*60>r.min?"diff up":"diff down"}">${r.min?(r.real.h*60>=r.min?"+":"")+num((r.real.h*60/r.min-1)*100,0)+"%":"—"}</b>`:"Preencha ao fim da obra: entra na calibração abaixo."}</span>
+    </div>`;
+  }
+  // calibração
+  const feitas=M.obras.map(o=>({o,r:mCalc(o)})).filter(x=>x.r.real&&x.r.pontos>0);
+  if(!feitas.length) $("#mCalBox").innerHTML=`<p class="muted">Nenhuma obra com realizado ainda. Registre dias e montadores no fim de cada obra.</p>`;
+  else{
+    const H=feitas.reduce((a,x)=>a+x.r.real.h,0), P=feitas.reduce((a,x)=>a+x.r.pontos,0), sug=H*60/P;
+    const desv=feitas.map(x=>x.r.real.minPonto), med=desv.reduce((a,b)=>a+b,0)/desv.length, dp=Math.sqrt(desv.reduce((a,b)=>a+(b-med)**2,0)/desv.length), cv=med?dp/med:0;
+    const conf=feitas.length>=20&&cv<0.25?["h","alta"]:feitas.length>=8?["w","média"]:["w","baixa"];
+    $("#mCalBox").innerHTML=`<div class="tbl"><table><thead><tr><th>Obra</th><th class="n">Pontos</th><th class="n">Estimado</th><th class="n">Real</th><th class="n">Min/ponto real</th><th class="n">Desvio</th></tr></thead><tbody>${feitas.map(({o,r})=>`<tr><td>${esc(o.nome)}${o.cliente?` <span class="muted">· ${esc(o.cliente)}</span>`:""}</td><td class="n">${num(r.pontos,1)}</td><td class="n">${hm(r.min)}</td><td class="n">${hm(r.real.h*60)}</td><td class="n">${num(r.real.minPonto,1)}</td><td class="n"><span class="${r.real.h*60>r.min?"diff up":"diff down"}">${r.min?(r.real.h*60>=r.min?"+":"")+num((r.real.h*60/r.min-1)*100,0)+"%":"—"}</span></td></tr>`).join("")}</tbody></table></div>
+    <p style="margin:10px 0 0">${feitas.length} obra${feitas.length>1?"s":""}: <b>${num(H,1)} h</b> reais para <b>${num(P,1)}</b> pontos → <b>${num(sug,1)} min por ponto</b> (hoje ${num(c.minPonto,1)}). Variação entre obras ${num(cv*100,0)}% · confiança <span class="pill ${conf[0]}">${conf[1]}</span>
+    <button class="btn sm" id="mAplica" ${Math.abs(sug-c.minPonto)<0.05?"disabled":""}>Usar ${num(sug,1)} min/ponto</button></p>`;
+    $("#mAplica").onclick=async()=>{if(feitas.length<5&&!await uiConfirm(`Só ${feitas.length} obra(s) com realizado. A referência ainda é frágil (o ideal são umas vinte). Aplicar ${num(sug,1)} min/ponto mesmo assim?`,{ok:"Aplicar"})) return; c.minPonto=Math.round(sug*10)/10; persist(); renderMtg()};
+  }
+  // parâmetros e banco
+  const par=(k,t,st,tt)=>`<label${tt?` title="${tt}"`:""}>${t}<input type="number" min="0" step="${st}" data-mc="${k}" value="${c[k]}"></label>`;
+  $("#mParBox").innerHTML=`<div class="row">${par("minPonto","Minutos por ponto",0.5,"Tempo de montador que 1 ponto representa. Calibre pelo realizado das obras.")}${par("valorPonto","Valor do ponto (R$)",1)}${par("custoHora","Custo do montador (R$/h)",1,"Para a margem")}${par("hDia","Horas/dia",0.5)}${par("montadores","Montadores por equipe",1)}${par("risco","Reserva de risco (%)",1)}${par("desloc","Deslocamento padrão (R$)",10)}${par("comissao","Comissão padrão (%)",0.5,"Para o comparativo com o modelo em percentual")}</div>
+    <p class="muted" style="margin:8px 0 0">1 ponto = ${num(c.minPonto,1)} min de montador · valor por hora de montador embutido no ponto: <b>${brl(c.minPonto?c.valorPonto*60/c.minPonto:0)}</b> (custo ${brl(+c.custoHora)}).</p>`;
+  const linhaB=(i,k)=>`<tr><td><input data-mb="${k}" data-k="cod" value="${esc(i.cod)}" style="width:100px"></td><td><input data-mb="${k}" data-k="nome" value="${esc(i.nome)}"></td><td><select data-mb="${k}" data-k="tipo"><option value="modulo"${i.tipo==="modulo"?" selected":""}>Módulo</option><option value="evento"${i.tipo!=="modulo"?" selected":""}>Evento</option></select></td><td><input data-mb="${k}" data-k="un" value="${esc(i.un)}" style="width:100px"></td><td class="n"><input type="number" min="0" step="0.25" data-mb="${k}" data-k="pts" value="${i.pts}" style="width:80px"></td><td class="n">${hm((+i.pts||0)*c.minPonto)}</td><td class="n">${brl((+i.pts||0)*c.valorPonto)}</td><td><button class="btn sm" data-mbrm="${k}">✕</button></td></tr>`;
+  $("#mBancoBox").innerHTML=`<div class="tbl"><table><thead><tr><th style="width:110px">Código</th><th>Item</th><th style="width:110px">Tipo</th><th style="width:110px">Unidade</th><th class="n" style="width:90px">Pontos/un</th><th class="n" style="width:80px">Tempo</th><th class="n" style="width:90px">Valor</th><th style="width:40px"></th></tr></thead><tbody>${M.itens.map(linhaB).join("")}</tbody></table></div>
+    <h3 style="margin:14px 0 6px">Fatores da obra</h3>
+    <div class="tbl"><table><thead><tr><th>Fator</th><th class="n" style="width:120px">Multiplicador</th><th style="width:40px"></th></tr></thead><tbody>${M.fatores.map((f,k)=>`<tr><td><input data-mft="${k}" data-k="nome" value="${esc(f.nome)}"></td><td class="n"><input type="number" min="0.5" step="0.05" data-mft="${k}" data-k="mult" value="${f.mult}" style="width:90px"></td><td><button class="btn sm" data-mftrm="${k}">✕</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+(function ligarMtg(){
+  const box=$("#mtg"); if(!box) return;
+  const salvar=(re=true)=>{persist(); if(re) renderMtg()};
+  box.addEventListener("change",e=>{const t=e.target, o=mObra(), d=t.dataset, M=MTG();
+    if(t.id==="mObra"){mObraId=t.value;renderMtg();return}
+    if((t.id==="mSelMod"||t.id==="mSelEv")&&t.value&&o){const l=o.itens.find(x=>x.cod===t.value); if(l) l.qtd=(+l.qtd||0)+1; else o.itens.push({cod:t.value,qtd:1}); salvar(); return}
+    if(d.mo&&o){o[d.mo]=t.type==="number"?(t.value===""?null:+t.value):t.value; if(d.mo==="valorMoveis") o.valorMoveis=+t.value||0; return salvar()}
+    if(d.mtq!==undefined&&o){o.itens[+d.mtq].qtd=Math.max(0,+t.value||0); return salvar()}
+    if(d.mf!==undefined&&o){o.fatores=(o.fatores||[]).filter(x=>x!==d.mf); if(t.checked) o.fatores.push(d.mf); return salvar()}
+    if(d.mr&&o){o.real=o.real||{}; o.real[d.mr]=t.value===""?null:+t.value; if(!(+o.real.dias>0)&&o.real.montadores==null&&o.real.hDia==null) o.real=null; return salvar()}
+    if(d.mc){M.cfg[d.mc]=Math.max(0,+t.value||0); if(d.mc==="minPonto"&&!M.cfg.minPonto) M.cfg.minPonto=1; return salvar()}
+    if(d.mb!==undefined){const it=M.itens[+d.mb], old=it.cod; it[d.k]=d.k==="pts"?Math.max(0,+t.value||0):t.value.trim();
+      if(d.k==="cod"){if(!it.cod||M.itens.some(x=>x!==it&&x.cod===it.cod)){it.cod=old;uiAlert("Código vazio ou repetido no banco de montagem.")} else M.obras.forEach(ob=>ob.itens.forEach(l=>{if(l.cod===old) l.cod=it.cod}))}
+      return salvar()}
+    if(d.mft!==undefined){const f=M.fatores[+d.mft]; f[d.k]=d.k==="mult"?(+t.value||1):t.value; return salvar()}
+  });
+  box.addEventListener("click",async e=>{const b=e.target.closest("button"); if(!b) return; const o=mObra(), d=b.dataset, M=MTG();
+    if(d.mrm!==undefined&&o){o.itens.splice(+d.mrm,1);return salvar()}
+    if(d.mbrm!==undefined){const it=M.itens[+d.mbrm], uso=M.obras.filter(ob=>ob.itens.some(l=>l.cod===it.cod)).length;
+      if(!await uiConfirm(`Excluir “${it.nome}” do banco de montagem?${uso?`\n\nEle aparece em ${uso} obra(s), que passarão a mostrá-lo como fora do banco.`:""}`,{ok:"Excluir"})) return; M.itens.splice(+d.mbrm,1); return salvar()}
+    if(d.mftrm!==undefined){const f=M.fatores[+d.mftrm]; M.fatores.splice(+d.mftrm,1); M.obras.forEach(ob=>ob.fatores=(ob.fatores||[]).filter(x=>x!==f.id)); return salvar()}
+  });
+  const novoCod=t=>{const p=t==="modulo"?"MTG-M":"MTG-E";let n=1;while(mItem(p+String(n).padStart(2,"0")))n++;return p+String(n).padStart(2,"0")};
+  $("#mNova").onclick=async()=>{const n=await uiPrompt("Nome da obra (ex.: Cozinha e área — Ap. 1204):",""); if(n===null) return; mNovaObra(n.trim()||undefined); salvar()};
+  $("#mDup").onclick=()=>{const o=mObra(); if(!o) return; const c=Object.assign(clone(o),{id:uid(),nome:o.nome+" (cópia)",real:null,criadoEm:Date.now(),data:hoje()}); MTG().obras.unshift(c); mObraId=c.id; salvar()};
+  $("#mDel").onclick=async()=>{const o=mObra(); if(!o) return; if(!await uiConfirm(`Excluir a obra “${o.nome}”?${o.real?"\n\nEla tem realizado e sai da calibração.":""}`,{ok:"Excluir"})) return; MTG().obras=MTG().obras.filter(x=>x!==o); mObraId=null; salvar()};
+  $("#mAddMod").onclick=()=>{MTG().itens.push({cod:novoCod("modulo"),tipo:"modulo",nome:"Novo módulo",un:"módulo",pts:1});salvar()};
+  $("#mAddEv").onclick=()=>{MTG().itens.push({cod:novoCod("evento"),tipo:"evento",nome:"Novo evento",un:"un",pts:0.5});salvar()};
+  $("#mAddFat").onclick=()=>{MTG().fatores.push({id:uid(),nome:"Novo fator",mult:1.1});salvar()};
+  $("#mReset").onclick=async()=>{if(!await uiConfirm("Restaurar módulos, eventos, fatores e parâmetros padrão da montagem? As obras ficam; códigos que sumirem aparecem como fora do banco.",{ok:"Restaurar"})) return; const ob=MTG().obras; db.montagem=Object.assign(clone(MONTAGEM_PADRAO),{obras:ob}); salvar()};
+  // Ponte com o precificador: lista {cod,qtd} na ida; pacote com os dois modos de cálculo na volta.
+  $("#mImp").onclick=()=>pickFile(".json,.csv,.txt,application/json,text/csv",async f=>{
+    const txt=(await f.text()).replace(/^\uFEFF/,""); let lista=[], nome="";
+    try{const j=JSON.parse(txt); const arr=Array.isArray(j)?j:(j.itens||j.items||j.modulos||[]); nome=j.nome||j.projeto||"";
+      lista=arr.map(x=>({cod:String(x.cod??x.codigo??x.code??"").trim(),qtd:+(x.qtd??x.quantidade??x.qty??0)}))}
+    catch(e){lista=txt.split(/\r?\n/).map(l=>l.split(/[;,\t]/)).filter(c=>c.length>=2&&c[0].trim()&&!/^(cod|código|codigo)$/i.test(c[0].trim())).map(c=>({cod:c[0].trim(),qtd:+String(c[1]).replace(",",".")}))}
+    lista=lista.filter(x=>x.cod&&x.qtd>0);
+    if(!lista.length) throw new Error("nenhum item com código e quantidade. Use JSON {itens:[{cod,qtd}]} ou CSV código;quantidade.");
+    let o=mObra(); if(!o||(o.itens.length&&!await uiConfirm(`Somar estes ${lista.length} itens à obra “${o.nome}”?\n\nCancelar cria uma obra nova.`,{ok:"Somar à obra"}))) o=mNovaObra(nome||f.name.replace(/\.[^.]+$/,""));
+    lista.forEach(x=>{const l=o.itens.find(y=>y.cod===x.cod); if(l) l.qtd=(+l.qtd||0)+x.qtd; else o.itens.push({cod:x.cod,qtd:x.qtd})});
+    salvar(); const fora=[...new Set(lista.filter(x=>!mItem(x.cod)).map(x=>x.cod))];
+    uiAlert(`${lista.length} itens importados para “${o.nome}”.`+(fora.length?`\n\n${fora.length} código(s) não estão no banco de montagem: ${fora.slice(0,10).join(", ")}. Cadastre com o mesmo código para entrarem no cálculo.`:""));
+  });
+  $("#mExp").onclick=()=>{const o=mObra(); if(!o) return; const r=mCalc(o), c=MTG().cfg;
+    const pk={origem:"EstimaCerto",tipo:"montagem",versao:1,geradoEm:new Date().toISOString(),obra:{id:o.id,nome:o.nome,cliente:o.cliente,data:o.data},
+      parametros:{minPonto:c.minPonto,valorPonto:c.valorPonto,riscoPct:c.risco,montadores:r.equipe,hDia:c.hDia},
+      itens:r.linhas.filter(x=>x.it).map(x=>({cod:x.it.cod,nome:x.it.nome,tipo:x.it.tipo,un:x.it.un,qtd:+x.l.qtd||0,ptsUn:+x.it.pts,pontos:Math.round(x.pts*100)/100})),
+      fatores:r.fats.map(f=>({nome:f.nome,mult:f.mult})),
+      resultado:{pontos:Math.round(r.pontos*100)/100,horas:Math.round(r.min/6)/10,diasEquipe:Math.ceil(r.dias*2)/2,
+        modos:{percentual:{comissaoPct:o.comissao!=null&&o.comissao!==""?+o.comissao:c.comissao,valorMoveis:+o.valorMoveis||0,valor:Math.round(r.pct*100)/100},
+               pontos:{valorPontos:Math.round(r.valorPts*100)/100,reserva:Math.round(r.reserva*100)/100,deslocamento:r.desloc,valor:Math.round(r.fechado*100)/100}}}};
+    download(JSON.stringify(pk,null,1),`montagem-${(o.nome||"obra").replace(/[\\/:*?"<>|]+/g,"-").slice(0,50)}-${hoje()}.json`,"application/json")};
+})();
+function render(){renderMtg();renderEst();renderArquivo();renderProc();renderTpl();renderCron();renderEsc();renderCal();renderBench();renderSys();renderCfg()}
 render();
 Sync.init();
 </script>
