@@ -402,3 +402,10 @@ Aba **Montagem**, separada das estimativas de produto, mas no mesmo banco (sincr
 - **Orçamento da obra:** pontos, horas de montador, dias de equipe, valor fechado (pontos × valor + reserva + deslocamento), margem sobre o custo do montador e comparativo com a comissão em percentual sobre o valor dos móveis.
 - **Calibração:** em cada obra, registre só os dias e o número de montadores. O minuto por ponto sugerido é a soma das horas reais dividida pela soma dos pontos das obras.
 - **Ponte com o precificador (opcional):** importa a lista do projeto (JSON `{itens:[{cod,qtd}]}` ou CSV `código;quantidade`, com os mesmos códigos do banco de montagem) e exporta um pacote `tipo: "montagem"` com os dois modos de cálculo, `percentual` e `pontos`, para o precificador escolher qual usa.
+
+## Onda 2: precificar o risco
+
+- **Três pontos (PERT):** cada processo pode ter tempo otimista e pessimista próprios (Banco › editar processo). Sem eles, valem o provável × os fatores otimista e pessimista de Parâmetros. O preço continua saindo do tempo provável. O resultado mostra otimista, provável, pessimista, o esperado `(O + 4M + P) / 6` com o desvio e onde mora a maior incerteza.
+- **Registro de riscos:** no resultado, “Registro de riscos”. Cada risco tem probabilidade × impacto em horas = valor esperado, pode ser de uma demanda ou geral (rateado pelas horas) e tem uma resposta. A reserva da estimativa pode vir dos níveis de risco por demanda (padrão) ou do registro. Riscos marcados “Cliente” aparecem no Escopo e na Proposta.
+- **Classe da estimativa:** ordem de grandeza (−25% a +75%), orçamentária (−10% a +25%) ou definitiva (−5% a +10%). Mostra a faixa de compromisso e aparece no Escopo e na Proposta.
+- **Monte Carlo:** desligado por padrão (Parâmetros). Mostra P50, P80, P95 e a chance de caber nas horas orçadas. Com menos de 10 estimativas com realizado, simula pelos três pontos digitados e avisa que é palpite; com 10 ou mais, reamostra o real ÷ estimado medido.

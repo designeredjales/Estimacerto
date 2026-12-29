@@ -314,6 +314,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
         <div id="margemBox"></div>
         <div id="realBox"></div>
         <div id="adtBox"></div>
+        <div id="riscoBox"></div>
         <hr>
         <h3 style="margin-bottom:6px">Condições comerciais</h3>
         <p class="muted" style="font-size:12px;margin:0 0 6px">Desconto e pagamento valem para o escopo, a proposta e o Zoho Invoice.</p>
@@ -503,11 +504,14 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
       <label>Horas produtivas/dia<input id="cHdia" type="number" min="1" step="0.5"></label>
       <label>Pessoas na equipe<input id="cEquipe" type="number" min="1" step="1"></label>
       <label>Gestão extra (%)<input id="cGest" type="number" min="0" step="1"></label>
-      <label>Fator otimista<input id="cOti" type="number" min="0" step="0.05"></label>
-      <label>Fator pessimista<input id="cPes" type="number" min="0" step="0.05"></label>
+      <label title="Padrão dos três pontos: processo sem otimista próprio usa tempo provável × este fator">Fator otimista (padrão PERT)<input id="cOti" type="number" min="0" step="0.05"></label>
+      <label title="Padrão dos três pontos: processo sem pessimista próprio usa tempo provável × este fator">Fator pessimista (padrão PERT)<input id="cPes" type="number" min="0" step="0.05"></label>
       <label title="Lei de Wright: cada vez que a quantidade dobra, o tempo por unidade cai para este percentual. 100 = sem curva. Cada processo pode ter a sua no Banco.">Curva de aprendizagem padrão (%)<input id="cCurva" type="number" min="50" max="100" step="1"></label>
     </div>
     <p class="muted" style="margin-top:8px"><b>Curva de aprendizagem:</b> em itens repetidos, o 20º sai mais rápido que o 1º. Com 85%, a 2ª unidade leva 85% da 1ª, a 4ª leva 72%, a 8ª leva 61%. Use 100% (sem curva) como padrão e ajuste nos processos repetitivos (módulos, variações, cadastros em série). Estimativas fechadas guardam a curva do momento do fechamento.</p>
+    <p class="muted" style="margin-top:8px"><b>Três pontos (PERT):</b> cada processo pode ter tempo otimista e pessimista próprios (Banco › editar processo). Quem não tiver usa o provável × os fatores acima. O preço continua saindo do tempo provável; os três pontos medem a incerteza.</p>
+    <label style="flex-direction:row;align-items:center;gap:6px;margin-top:8px"><input type="checkbox" id="cMc"> <b>Simulação de Monte Carlo</b> (P50 · P80 · P95) no resultado da estimativa</label>
+    <p class="muted" style="margin:4px 0 0">Desligada por padrão. Com menos de 10 estimativas com realizado na Calibração, ela simula em cima dos três pontos digitados e avisa que é palpite. Com 10 ou mais, passa a usar o desvio medido nas suas estimativas reais.</p>
     <p class="muted" style="margin-top:12px">O “Administrativo” de cada demanda já entra como processo (ADM-01). Use “Gestão extra” só para overhead fora disso; ela soma à reserva de risco de cada demanda.</p>
   </div>
   <div class="card">
@@ -1008,17 +1012,52 @@ function migrarPerfil(e){
   return true;
 }
 const riscoDe=d=>db.cfg.riscos.find(r=>r.id===d.risco)||db.cfg.riscos[0];
-const fatorDem=d=>1+((+riscoDe(d).pct||0)+(+db.cfg.gest||0))/100;   // reserva de risco da demanda + gestão extra
+// Reserva da demanda: pelo nível de risco (padrão) ou pelo registro de riscos da estimativa (valor esperado em horas).
+const RES_MODO={nivel:"Nível de risco por demanda",registro:"Registro de riscos (valor esperado)"};
+const riscosEst=(e=est)=>Array.isArray(e.riscos)?e.riscos:[];
+const emvRisco=r=>Math.max(0,Math.min(100,+r.prob||0))/100*Math.max(0,+r.imp||0);   // minutos
+function emvDem(d,e=est){   // minutos de reserva que cabem à demanda: riscos dela + rateio dos gerais pelas horas-base
+  const rs=riscosEst(e); if(!rs.length) return 0;
+  const k=d.id, proprio=rs.filter(r=>r.dem&&r.dem===k).reduce((a,r)=>a+emvRisco(r),0);
+  const gerais=rs.filter(r=>!r.dem||!(e.demandas||[]).some(x=>x.id===r.dem)).reduce((a,r)=>a+emvRisco(r),0);
+  if(!gerais||!contaDem(d)) return proprio;
+  const base=x=>x.linhas.reduce((s2,l)=>s2+lineMin(l),0), tot=(e.demandas||[]).filter(contaDem).reduce((a,x)=>a+base(x),0);
+  return proprio+(tot?gerais*base(d)/tot:0);
+}
+function fatorDem(d,e=est){   // reserva de risco da demanda + gestão extra
+  const g=(+db.cfg.gest||0)/100;
+  if(e.reservaModo==="registro"){const b=d.linhas.reduce((s2,l)=>s2+lineMin(l),0); return 1+g+(b?emvDem(d,e)/b:0)}
+  return 1+((+riscoDe(d).pct||0))/100+g;
+}
+// Três pontos (PERT): otimista e pessimista do processo (p.tO, p.tP, em minutos por unidade) ou provável × fatores de Parâmetros.
+function pertLinha(l){
+  const m=lineMin(l); if(!m) return {o:0,m:0,p:0,proprio:false};
+  const pr=l.cod&&proc(l.cod), c=db.cfg, base=pr&&+pr.min>0?+pr.min:0;
+  let ro=pr&&pr.tO!=null&&base?pr.tO/base:+c.oti||1, rp=pr&&pr.tP!=null&&base?pr.tP/base:+c.pes||1;
+  ro=Math.min(1,Math.max(0,ro)); rp=Math.max(1,rp);
+  return {o:m*ro,m,p:m*rp,proprio:!!(pr&&(pr.tO!=null||pr.tP!=null))};
+}
+function pertEst(e=est){
+  let O=0,M=0,P=0,E=0,V=0,prop=0; const top=[];
+  (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return; d.linhas.forEach(l=>{const x=pertLinha(l); if(!x.m) return;
+    O+=x.o;M+=x.m;P+=x.p;E+=(x.o+4*x.m+x.p)/6;V+=((x.p-x.o)/6)**2; if(x.proprio) prop+=x.m;
+    const pr=proc(l.cod); top.push({nome:`${l.cod?l.cod+" · ":""}${pr?pr.nome:(l.desc||"Atividade")}${l.det?" — "+l.det:""}`,dem:d.nome,amp:x.p-x.o,x})})});
+  top.sort((a,b)=>b.amp-a.amp);
+  return {O,M,P,E,sd:Math.sqrt(V),cobertura:M?prop/M:0,top:top.slice(0,5)};
+}
+// Classe da estimativa (AACE): o nível de compromisso do número.
+const CLASSES={rom:{nome:"Ordem de grandeza",quando:"primeiro contato",de:-25,ate:75},orc:{nome:"Orçamentária",quando:"após o briefing",de:-10,ate:25},def:{nome:"Definitiva",quando:"escopo fechado",de:-5,ate:10}};
+const classeTxt=k=>{const c=CLASSES[k];return c?`${c.nome} (${c.de}% a +${c.ate}%)`:""};
 function calc(e=est){
   const c=db.cfg, porDem=[], porFase={}, porAnd={}, porDemVal=[];
-  let base=0, res=0, valor=0, custo=0, real=0, estComReal=0, valReal=0, custoReal=0, ganhoCurva=0;
+  let base=0, res=0, valor=0, custo=0, real=0, estComReal=0, valReal=0, custoReal=0, ganhoCurva=0, oti=0, pes=0;
   const adt={aprov:{n:0,h:0,valor:0,custo:0},prop:{n:0,h:0,valor:0,custo:0}};
   // horas (com reservas) que decidem as faixas de preço
-  const hDe=d=>d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d)/60, hTot={est:0};
+  const hDe=d=>d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d,e)/60, hTot={est:0};
   (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return;const h=hDe(d),id=perfilDe(d,e).id;hTot.est+=h;hTot[id]=(hTot[id]||0)+h});
   const faixasAplic={};
   (e.demandas||[]).forEach(d=>{
-    const t=d.linhas.reduce((s,l)=>s+lineMin(l),0), f=fatorDem(d), pf=perfilDe(d,e), hd=t*f/60;
+    const t=d.linhas.reduce((s,l)=>s+lineMin(l),0), f=fatorDem(d,e), pf=perfilDe(d,e), hd=t*f/60;
     porDem.push(t);
     const bH=pf.faixaBase==="demanda"?hd:pf.faixaBase==="perfil"?(contaDem(d)?hTot[pf.id]:(hTot[pf.id]||0)+hd):(contaDem(d)?hTot.est:hTot.est+hd), fx=precoFaixa(pf,bH), taxa=fx.taxa;
     if(fx.k!=null&&contaDem(d)&&hd>0){const ch=pf.id+"|"+(pf.faixaBase==="demanda"?d.nome:"");faixasAplic[ch]=faixasAplic[ch]||{perfil:pf.nome,base:pf.faixaBase||"estimativa",dem:pf.faixaBase==="demanda"?d.nome:"",fx}}
@@ -1031,7 +1070,7 @@ function calc(e=est){
     if(noContrato){base+=t; res+=t*(f-1); valor+=vd; custo+=cd;
       porAnd[d.andamento||"nao_iniciada"]=(porAnd[d.andamento||"nao_iniciada"]||0)+t}
     d.linhas.forEach(l=>{
-      if(noContrato){porFase[lineFase(l)]=(porFase[lineFase(l)]||0)+lineMin(l);
+      if(noContrato){porFase[lineFase(l)]=(porFase[lineFase(l)]||0)+lineMin(l); {const x=pertLinha(l); oti+=x.o*f; pes+=x.p*f}
         if(!ehValor(siglaDe(l.tUn||tUnDe(proc(l.cod))))) ganhoCurva+=Math.max(0,((+l.qtd||0)-qtdCurva(+l.qtd||0,curvaDe(l)))*(+l.min||0))}
       if(temReal(l)){real+=+l.real;estComReal+=lineMin(l);valReal+=lineMin(l)*f/60*taxa;custoReal+=(+l.real)/60*(+pf.custo||0)}
     });
@@ -1040,7 +1079,7 @@ function calc(e=est){
   return {base,res,total,ganhoCurva,adt,contratoAtual:final+adt.aprov.valor,porDem,porDemVal,porFase,porAnd,faixas:Object.values(faixasAplic),real,estComReal,valor,custo,margem,fech,desc:fech.desc,final,
     margemPct:final?margem/final*100:0, valReal, custoReal, margemRealPct:valReal?(valReal-custoReal)/valReal*100:null,
     precoMinAlvo:total&&alvo<1&&fech.pct<100?custo/(1-alvo)/(total/60)/(1-fech.pct/100):0,
-    dias:total/60/(c.hdia*c.equipe), min:total*c.oti, max:total*c.pes};
+    dias:total/60/(c.hdia*c.equipe), min:oti, max:pes};
 }
 
 /* ================= CONDIÇÕES COMERCIAIS: fonte única (estimativa → escopo, proposta, Zoho Invoice) ================= */
@@ -1336,7 +1375,7 @@ function renderEstCorpo(){
   const crr=cronograma(); $("#kDias").textContent=crr.entrega?fmtD(crr.entrega):"—";
   $("#kDias").title=`${crr.dias} dias úteis a partir de ${fmtD(crr.ini)}`; $("#kDias").classList.toggle("diff",!!(est.prazo&&crr.entrega>est.prazo)); $("#kDias").classList.toggle("up",!!(est.prazo&&crr.entrega>est.prazo));
   $("#kValor").textContent=brl(r.final); $("#kValor").title=r.desc?`Estimado ${brl(r.valor)} − ${r.fech.descRot} ${brl(r.desc)}`:"";
-  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max);
+  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max); renderRisco(r);
   const alvo=+c.margemAlvo||0, abaixo=r.valor&&r.margemPct<alvo;
   const fxTxt=r.faixas.map(a=>{const x=a.fx;return `<p class="muted fxap"><b>${esc(a.perfil)}</b>${a.dem?` · ${esc(a.dem)}`:""}: ${num(x.H)} h (${BASE_FX[a.base]}) → faixa ${x.k+1}/${x.n} (${x.de?"acima de "+num(x.de):"até"}${x.ate<Infinity?(x.de?" até ":" ")+num(x.ate)+" h":" h"}) · <b>${brl(x.taxa)}/h</b>${x.modo==="escalonada"?" efetivo (escalonado)":""}${x.protegido?` · degrau protegido: total mínimo ${brl(x.protegido)}`:""}${x.prox?` · faltam ${num(x.prox.em-x.H)} h para ${brl(x.prox.preco)}/h`:""}</p>`}).join("");
   $("#margemBox").innerHTML=r.valor?fxTxt+(r.desc?`<p class="muted fxap">Valor estimado ${brl(r.valor)} · ${esc(r.fech.descRot)} ${r.fech.descTipo==="pct"?num(r.fech.pct)+"%":""} −${brl(r.desc)} → <b>${brl(r.final)}</b>. A margem abaixo já considera o desconto.</p>`:"")+`<div class="mgrid">
@@ -1354,7 +1393,7 @@ function renderEstCorpo(){
   $("#barsDem").innerHTML=bars(est.demandas.map((d,i)=>[d.nome,r.porDem[i],!contaDem(d)]).filter((a,i)=>a[1]>0&&!est.demandas[i].ignorada));
   $("#andBox").innerHTML=r.base?ANDAMENTO.filter(([k])=>r.porAnd[k]).map(([k,l])=>`<div class="bar"><span><span class="and and-${k}">${esc(l)}</span></span><i style="width:${r.porAnd[k]/r.base*100}%"></i><span class="n" style="text-align:right">${num(r.porAnd[k]/r.base*100,0)}%</span></div>`).join(""):"";
   $("#barsFase").innerHTML=bars(Object.entries(r.porFase).sort((a,b)=>b[1]-a[1]));
-  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (risco de cada demanda${c.gest?` + ${c.gest}% gestão`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.${r.ganhoCurva>=30?` A curva de aprendizagem já reduziu ${hrs(r.ganhoCurva)} nos itens repetidos.`:""}`:"";
+  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (${est.reservaModo==="registro"?"valor esperado do registro de riscos":"risco de cada demanda"}${c.gest?` + ${c.gest}% gestão`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.${r.ganhoCurva>=30?` A curva de aprendizagem já reduziu ${hrs(r.ganhoCurva)} nos itens repetidos.`:""}`:"";
 }
 
 const dl=$("#demList");
@@ -1934,6 +1973,11 @@ function editarProc(i,novo=false,aoSalvar=null){
       <label title="Curva de aprendizagem: cada vez que a quantidade dobra, o tempo por unidade cai para este percentual. Vazio = padrão de Parâmetros; 100 = sem curva.">Curva (%)<input id="peCurva" type="number" min="50" max="100" step="1" value="${p.curva??""}" placeholder="${num(+db.cfg.curva||100)} (padrão)" style="width:110px"></label>
     </div>
     <div class="cod-sug" id="peCurvaInfo"></div>
+    <div class="row" style="margin-top:8px">
+      <label title="Três pontos (PERT): tempo por unidade no melhor caso. Vazio = provável × fator otimista de Parâmetros.">Otimista / unid.<input id="peO" class="tcel" value="${p.tO!=null?nCel(emUn(p.tO,tUnDe(p))):""}" placeholder="padrão ×${num(+db.cfg.oti||1,2)}" style="width:110px"></label>
+      <label title="Três pontos (PERT): tempo por unidade no pior caso realista. Vazio = provável × fator pessimista de Parâmetros.">Pessimista / unid.<input id="peP" class="tcel" value="${p.tP!=null?nCel(emUn(p.tP,tUnDe(p))):""}" placeholder="padrão ×${num(+db.cfg.pes||1,2)}" style="width:110px"></label>
+      <span class="muted" id="pePertInfo" style="align-self:center;font-size:12px"></span>
+    </div>
     <label style="margin-top:10px">Etiquetas <span class="muted">· separe por vírgula (ex.: correr, alumínio, P&D)</span><input id="peTags" list="peTagsL" value="${esc(tagsDe(p).join(", "))}" autocomplete="off"></label>
     <datalist id="peTagsL">${[...new Set(db.processos.flatMap(tagsDe))].map(t=>`<option value="${esc(t)}">`).join("")}</datalist>
     <label style="margin-top:10px">Como executar / passo a passo (editor do Catalog, telas, critérios de pronto)<textarea id="peDesc" style="min-height:120px" placeholder="Ex.: Editor de Módulos › grupo › Novo módulo › aba Dimensionamento… Critério de pronto: inserido no ambiente sem erro, orçamento conferido.">${esc(p.desc||"")}</textarea></label>
@@ -1950,6 +1994,8 @@ function editarProc(i,novo=false,aoSalvar=null){
         un:$("#peUn").value.trim()||"unid.",tUn:tempoEd().u,min:tempoEd().valor!=null?0:Math.round(tempoEd().min*1000)/1000,...(tempoEd().valor!=null?{valor:tempoEd().valor}:{}),fonte:$("#peFonte").value,desc:$("#peDesc").value.trim(),
         alias:$("#peAlias").value.split(/\n|;/).map(x=>x.trim()).filter(Boolean)}); setTags(p,$("#peTags").value);
       {const cv=$("#peCurva").value.trim(); if(cv==="") delete p.curva; else p.curva=Math.min(100,Math.max(50,+cv||100))}
+      {const te=tempoEd(); ["O","P"].forEach(k=>{const v=$("#pe"+k).value.trim(), r=v&&te.valor==null?lerTempo(v,$("#peTu").value,null):null; if(r&&r.valor==null) p["t"+k]=Math.round(r.min*1000)/1000; else delete p["t"+k]});
+        if(p.tO!=null&&p.tO>p.min) p.tO=p.min; if(p.tP!=null&&p.tP<p.min) p.tP=p.min}
       fecharModal(); if(aoSalvar) aoSalvar(p); persist(); render();
     }},
    {label:"Duplicar",fn:()=>{fecharModal();duplicarProc(db.processos.indexOf(p))}},
@@ -1972,6 +2018,11 @@ function editarProc(i,novo=false,aoSalvar=null){
     const ex=[2,5,10,20].map(q=>`${q} un. = ${hm(qtdCurva(q,c)*te.min)} <span class="muted">(sem curva ${hm(q*te.min)})</span>`).join(" · ");
     $("#peCurvaInfo").innerHTML=`<span>Curva ${num(c)}%${v===""?" (padrão)":""}: ${ex}</span>`};
   ["input","change"].forEach(ev=>{$("#peCurva").addEventListener(ev,mostraCurva);$("#peMin").addEventListener(ev,mostraCurva)}); mostraCurva();
+  const mostraPert=()=>{const te=tempoEd(); if(te.valor!=null){$("#pePertInfo").textContent="Valor fixo: sem três pontos.";return}
+    const m=te.min, rd=k=>{const v=$("#pe"+k).value.trim(), r=v?lerTempo(v,$("#peTu").value,null):null; return r&&r.valor==null?r.min:m*(k==="O"?+db.cfg.oti||1:+db.cfg.pes||1)};
+    const o=Math.min(rd("O"),m), pp=Math.max(rd("P"),m);
+    $("#pePertInfo").innerHTML=`PERT por unidade: <b>${hm((o+4*m+pp)/6)}</b> esperado · faixa ${hm(o)} a ${hm(pp)} · incerteza ±${hm((pp-o)/6)}${rd("O")>m||rd("P")<m?' <span class="pill w">otimista acima ou pessimista abaixo do provável: será ajustado</span>':""}`};
+  ["#peO","#peP","#peMin","#peTu"].forEach(id=>["input","change"].forEach(ev=>$(id).addEventListener(ev,mostraPert))); mostraPert();
   let manual=!novo;
   const sugere=()=>{
     const f=$("#peFase").value.trim()||"Cadastros", g=$("#peGrupo").value.trim(), sg=codigoLivre(f,g,p), atual=$("#peCod").value.trim().toUpperCase();
@@ -3171,12 +3222,14 @@ $("#btnZoho").onclick=async()=>{
 const CFG={cMargem:"margemAlvo",cHdia:"hdia",cEquipe:"equipe",cGest:"gest",cOti:"oti",cPes:"pes",cCurva:"curva"};
 const EMP={eNome:"nome",eAss:"assinatura",eCargo:"cargo",eCont:"contato",eMantra:"mantra",eMail:"email",eZap:"whatsapp"};
 Object.entries(EMP).forEach(([id,k])=>$("#"+id).addEventListener("change",e=>{db.cfg.empresa[k]=e.target.value.trim();persist()}));
+$("#cMc").addEventListener("change",e=>{db.cfg.mc=e.target.checked;persist();renderEst()});
 $("#eFer").addEventListener("change",e=>{
   db.cfg.feriados=e.target.value.split(/\n|,|;/).map(x=>x.trim()).filter(Boolean).map(x=>{const m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(x);return m?`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`:/^\d{4}-\d{2}-\d{2}$/.test(x)?x:null}).filter(Boolean);
   persist(); renderCfg(); renderEst(); renderCron();
 });
 function renderCfg(){
   Object.entries(CFG).forEach(([id,k])=>$("#"+id).value=db.cfg[k]);
+  $("#cMc").checked=!!db.cfg.mc;
   Object.entries(EMP).forEach(([id,k])=>$("#"+id).value=db.cfg.empresa[k]||"");
   $("#eFer").value=(db.cfg.feriados||[]).map(fmtD).join("\n");
   const c=db.cfg;
@@ -3505,7 +3558,8 @@ ${r.desc?`<tr class="sub"><td>Valor total</td>${p.mostrarHoras?`<td class="n">${
 :`<tr class="tot"><td>Total</td>${p.mostrarHoras?`<td class="n">${num(r.total/60)} h</td>`:""}<td class="n">${brl(r.final)}</td></tr>`}</tbody></table>
 ${p.extenso!==false?`<p class="ext">${brl(r.final)} (${e(extenso(r.final))})</p>`:""}
 ${pagHTML(r.fech.pg)}
-<h2>7 · Premissas</h2><ul>${li(p.premissas).map(x=>`<li>${e(x)}</li>`).join("")}</ul>
+${CLASSES[est.classe]?`<p class="ext">Classe da estimativa: ${e(classeTxt(est.classe))}.</p>`:""}
+<h2>7 · Premissas</h2><ul>${li(p.premissas).map(x=>`<li>${e(x)}</li>`).join("")}${riscosEst().filter(x=>x.cli&&x.desc).map(x=>`<li><b>Risco considerado:</b> ${e(x.desc)}${x.resp?` — ${e(x.resp)}`:""}</li>`).join("")}</ul>
 <h2>8 · Próximos passos</h2><ol>${li(p.proximos).map(x=>`<li>${e(x)}</li>`).join("")}</ol>
 <h2>9 · Aceite</h2>
 <p>Para aprovar esta proposta, responda pelo canal de sua preferência ou assine abaixo.</p>
@@ -3621,7 +3675,10 @@ function escModelo(cf=escCfg()){
   });
   const totH=lista.reduce((s,{d})=>s+hDem(d),0), bruto=lista.reduce((s,{i})=>s+r.porDemVal[i].valor,0);
   const datas=dems.filter(x=>x.ini);
-  return {titulo:cf.titulo||(um?`Escopo — ${um.d.nome}`:"Escopo de trabalho"),empresa:db.cfg.empresa.nome,cliente:cli,estimativa:est.nome,versao:est.versao||1,
+  const rsCli=riscosEst().filter(x=>x.cli&&x.desc), extra={};
+  if(CLASSES[est.classe]) extra.classe=classeTxt(est.classe);
+  if(rsCli.length) extra.riscos=rsCli.map(x=>({desc:x.desc,resp:x.resp||""}));
+  return {...extra,titulo:cf.titulo||(um?`Escopo — ${um.d.nome}`:"Escopo de trabalho"),empresa:db.cfg.empresa.nome,cliente:cli,estimativa:est.nome,versao:est.versao||1,
     alcance:um?um.d.nome:"Estimativa inteira",col:c,dems,
     totalH:c.horas?Math.round(totH*10)/10:null,totalV:c.valor?Math.round(bruto):null,bruto:Math.round(bruto),
     periodo:datas.length?{ini:datas.map(x=>x.ini).sort()[0],fim:datas.map(x=>x.fim).sort().pop()}:null,
@@ -3654,7 +3711,7 @@ function escopoHTML(cf=escCfg(),aceite=null){
     if(b.tipo==="texto") return b.txt.trim()?h+texto(b.txt):"";
     if(b.tipo==="escopo") return h+escopo+totLinha;
     if(b.tipo==="cronograma") return h+cron;
-    if(b.tipo==="investimento") return h+inv(b.inv);
+    if(b.tipo==="investimento") return (m.riscos?`<h2>${k+1} · Riscos considerados</h2><ul>${m.riscos.map(x=>`<li><b>${e(x.desc)}</b>${x.resp?` — ${e(x.resp)}`:""}</li>`).join("")}</ul>`:"")+h+inv(b.inv)+(m.classe?`<p class="ext">Classe da estimativa: ${e(m.classe)}.</p>`:"");
     if(b.tipo==="aceite") return `<section id="aceite">${h}${aceiteSec}</section>`;
     return "";
   }).filter(Boolean).join("").replace(/<h2>\d+ · /g,(()=>{let n=0;return()=>`<h2>${++n} · `})());
@@ -3698,7 +3755,7 @@ canvas{width:100%;max-width:600px;height:auto;aspect-ratio:600/170;background:#f
 @media (max-width:560px){.pg{padding:20px 16px}.assin{grid-template-columns:1fr}}
 </style></head><body>${rasc&&!aceite?'<div class="rasc">RASCUNHO</div>':""}
 <div class="pg"><div class="topo"><div class="emp">${e(emp.nome)}</div><h1>${e(m.titulo)}</h1><div class="cli">${e(m.cliente)} · ${e(m.estimativa)} v${m.versao}</div>
-<div class="info">${m.alcance!=="Estimativa inteira"?`Demanda: ${e(m.alcance)} · `:""}Emitido em ${fmtD(hoje())}${emp.contato?` · ${e(emp.contato)}`:""}</div></div>
+<div class="info">${m.alcance!=="Estimativa inteira"?`Demanda: ${e(m.alcance)} · `:""}${m.classe?`Estimativa ${e(m.classe)} · `:""}Emitido em ${fmtD(hoje())}${emp.contato?` · ${e(emp.contato)}`:""}</div></div>
 ${corpo}
 <div class="rod">Código de integridade do documento: <b id="codDoc">${aceite?e(aceite.docHash):"…"}</b>. Qualquer alteração no conteúdo muda este código.${aceite?"":" Assinatura eletrônica simples: registra nome, documento, data e hora e vincula a assinatura ao código acima."}</div>
 </div>
@@ -4353,6 +4410,102 @@ function pickFile(accept,cb){
   inp.click();
 }
 
+
+/* ================= ONDA 2: PRECIFICAR O RISCO (três pontos, registro de riscos, classe, Monte Carlo) ================= */
+// gerador determinístico: a mesma estimativa dá sempre o mesmo P80
+function rngSeed(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function gamaS(k,rnd){const d=k-1/3,c=1/Math.sqrt(9*d);for(;;){let x,v;do{const u1=rnd()||1e-12,u2=rnd();x=Math.sqrt(-2*Math.log(u1))*Math.cos(2*Math.PI*u2);v=1+c*x}while(v<=0);v=v*v*v;const u=rnd();if(u<1-0.0331*x**4||Math.log(u||1e-12)<0.5*x*x+d*(1-v+Math.log(v)))return d*v}}
+function betaPert(o,m,p,rnd){if(p-o<1e-9) return m; const a=1+4*(m-o)/(p-o), b=1+4*(p-m)/(p-o), x=gamaS(a,rnd), y=gamaS(b,rnd); return o+(p-o)*x/(x+y)}
+// desvio medido: real ÷ estimado das estimativas do Arquivo com realizado em pelo menos metade das horas
+function desvioMedido(){return todasEstimativas().filter(e=>e.id!==est.id).map(e=>{const r=calc(e);return r.base&&r.estComReal>=r.base*0.5?r.real/r.estComReal:null}).filter(x=>x>0)}
+const mcCache=new Map();
+function monteCarlo(e=est,N=5000){
+  const ls=[]; (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return; const g=1+(+db.cfg.gest||0)/100; d.linhas.forEach(l=>{const x=pertLinha(l); if(x.m) ls.push([x.o*g,x.m*g,x.p*g])})});
+  const rs=e.reservaModo==="registro"?riscosEst(e).filter(r=>+r.prob>0&&+r.imp>0).map(r=>[Math.min(1,+r.prob/100),+r.imp]):[];
+  const med=desvioMedido(), modo=med.length>=10?"medido":"digitado";
+  const key=JSON.stringify([ls,rs,modo,modo==="medido"?med:0,N]); if(mcCache.has(key)) return mcCache.get(key);
+  const rnd=rngSeed(20261229), out=new Float64Array(N), baseM=ls.reduce((a,x)=>a+x[1],0);
+  for(let i=0;i<N;i++){let t=0;
+    if(modo==="medido") t=baseM*med[Math.floor(rnd()*med.length)]*(0.97+0.06*rnd());   // reamostragem do histórico real (já inclui os riscos que aconteceram)
+    else{for(const x of ls) t+=betaPert(x[0],x[1],x[2],rnd); for(const r of rs) if(rnd()<r[0]) t+=r[1]}
+    out[i]=t}
+  out.sort(); const q=f=>out[Math.min(N-1,Math.floor(f*N))];
+  const res={modo,n:med.length,N,p50:q(.5),p80:q(.8),p95:q(.95),ate:t=>{let lo=0,hi=N;while(lo<hi){const mid=(lo+hi)>>1;if(out[mid]<=t)lo=mid+1;else hi=mid}return lo/N}};
+  if(mcCache.size>40) mcCache.clear(); mcCache.set(key,res); return res;
+}
+function renderRisco(r){
+  const box=$("#riscoBox"); if(!box) return;
+  const pe=pertEst(), rs=riscosEst(), emv=rs.reduce((a,x)=>a+emvRisco(x),0), modo=est.reservaModo==="registro"?"registro":"nivel", fech=est.status==="fechada";
+  const cl=CLASSES[est.classe], tot=r.total, val=r.final;
+  const classe=`<div class="row" style="margin-top:4px"><label style="flex:1;min-width:0">Classe da estimativa<select id="rkClasse" style="width:100%;max-width:100%"${fech?" disabled":""}><option value="">— não informada —</option>${Object.entries(CLASSES).map(([k,c])=>`<option value="${k}"${est.classe===k?" selected":""}>${c.nome} · ${c.quando} (${c.de}% a +${c.ate}%)</option>`).join("")}</select></label></div>
+    ${cl?`<p class="muted" style="margin:4px 0 0;font-size:12px">Faixa de compromisso: <b>${hrs(tot*(1+cl.de/100))} a ${hrs(tot*(1+cl.ate/100))}</b> · ${brl(val*(1+cl.de/100))} a ${brl(val*(1+cl.ate/100))}. Aparece no Escopo e na Proposta.</p>`:""}`;
+  const pert=pe.M?`<div class="so-int" style="margin-top:10px;font-size:13px">
+      <b>Três pontos (PERT)</b> <span class="muted">· sem reservas</span><br>
+      Otimista ${hrs(pe.O)} · provável ${hrs(pe.M)} · pessimista ${hrs(pe.P)}<br>
+      Esperado <b>${hrs(pe.E)}</b> ± ${hrs(pe.sd)} <span class="muted">(${pe.E>pe.M?"+":""}${num((pe.E/pe.M-1)*100,0)}% sobre o provável)</span><br>
+      <span class="muted">${pe.cobertura?`${num(pe.cobertura*100,0)}% das horas com otimista/pessimista próprios do processo`:"Nenhum processo com três pontos próprios: faixa pelos fatores de Parâmetros"}</span>
+      ${pe.top.length&&pe.top[0].amp>0?`<details style="margin-top:4px"><summary class="muted">Onde mora a incerteza</summary><ul style="margin:4px 0 0;padding-left:18px">${pe.top.filter(x=>x.amp>0).map(x=>`<li>${esc(x.nome)} <span class="muted">· ${esc(x.dem)} · faixa ${hm(x.x.o)}–${hm(x.x.p)}</span></li>`).join("")}</ul></details>`:""}
+    </div>`:"";
+  const reg=`<div class="so-int" style="margin-top:10px;font-size:13px"><b>Riscos</b> <span class="muted">· reserva por</span>
+      <select id="rkModo" style="width:auto;max-width:100%;font-size:12px"${fech?" disabled":""}>${Object.entries(RES_MODO).map(([k,v])=>`<option value="${k}"${modo===k?" selected":""}>${v}</option>`).join("")}</select><br>
+      ${rs.length?`${rs.length} risco${rs.length>1?"s":""} registrado${rs.length>1?"s":""} · valor esperado <b>${hrs(emv)}</b>${modo==="registro"?` <span class="muted">= reserva da estimativa (+ gestão extra)</span>`:` <span class="muted">· reserva atual pelos níveis: ${hrs(r.res)}${Math.abs(emv-r.res)>60?` (${emv>r.res?"abaixo":"acima"} do registro em ${hrs(Math.abs(emv-r.res))})`:""}</span>`}`
+        :`<span class="muted">Nenhum risco registrado${modo==="registro"?": reserva zerada, só a gestão extra":""}.</span>`}
+      <div style="margin-top:4px"><button class="btn sm" id="rkEdit">${fech?"Ver registro de riscos":"Registro de riscos"}</button></div></div>`;
+  let mc="";
+  if(db.cfg.mc&&pe.M){const s=monteCarlo(), pr=s.ate(tot);
+    mc=`<div class="so-int" style="margin-top:10px;font-size:13px"><b>Monte Carlo</b> <span class="pill ${s.modo==="medido"?"h":"w"}">${s.modo==="medido"?`desvio medido · ${s.n} estimativas`:"palpite: três pontos digitados"}</span><br>
+      P50 <b>${hrs(s.p50)}</b> · P80 <b>${hrs(s.p80)}</b> · P95 <b>${hrs(s.p95)}</b><br>
+      Chance de caber nas ${hrs(tot)} orçadas (com reservas): <b class="${pr<0.8?"diff up":"diff down"}">${num(pr*100,0)}%</b>${pr<0.8?` <span class="muted">· para 80%, reserva de ${hrs(Math.max(0,s.p80-r.base))}</span>`:""}
+      ${s.modo==="digitado"?`<p class="muted" style="margin:4px 0 0;font-size:12px">Com ${s.n} estimativa${s.n===1?"":"s"} com realizado (mínimo 10), a simulação ainda usa os três pontos digitados${modo==="registro"?" e os riscos do registro":""}. Use como referência, não como garantia.</p>`:`<p class="muted" style="margin:4px 0 0;font-size:12px">Reamostra o real ÷ estimado das suas estimativas com realizado; os riscos que aconteceram nelas já estão no número.</p>`}</div>`}
+  box.innerHTML=`<hr>${classe}${pert}${reg}${mc}`;
+  $("#rkClasse").onchange=e=>{if(e.target.value) est.classe=e.target.value; else delete est.classe; persist(); renderEst(); if(typeof renderEscPrev==="function") renderEscPrev()};
+  $("#rkModo").onchange=async e=>{const v=e.target.value;
+    if(v==="registro"&&!rs.length&&!await uiConfirm("Ainda não há riscos registrados. Com a reserva pelo registro, a reserva desta estimativa fica zerada (só a gestão extra) até você registrar os riscos. Continuar?",{ok:"Usar o registro"})){e.target.value="nivel";return}
+    if(v==="registro") est.reservaModo="registro"; else delete est.reservaModo; persist(); renderEst()};
+  $("#rkEdit").onclick=abrirRiscos;
+}
+function abrirRiscos(){
+  const fech=est.status==="fechada"; est.riscos=riscosEst();
+  const demOpts=sel=>`<option value="">Geral (rateado pelas horas)</option>${est.demandas.filter(d=>!d.ignorada).map(d=>`<option value="${esc(demKey(d))}"${sel===d.id?" selected":""}>${esc(d.nome)}</option>`).join("")}`;
+  const linha=(x,k)=>`<tr>
+      <td><input data-rk="${k}" data-f="desc" value="${esc(x.desc||"")}" placeholder="Ex.: fornecedor sem tabela atualizada"></td>
+      <td><select data-rk="${k}" data-f="dem">${demOpts(x.dem)}</select></td>
+      <td class="n"><input type="number" min="0" max="100" step="5" data-rk="${k}" data-f="prob" value="${x.prob??""}" style="width:70px"></td>
+      <td class="n"><input class="tcel" data-rk="${k}" data-f="imp" value="${x.imp?celTempo(+x.imp,+x.imp>=60?"hr":"min"):""}" placeholder="ex.: 8h" style="width:80px"></td>
+      <td class="n">${hm(emvRisco(x))}</td>
+      <td><input data-rk="${k}" data-f="resp" value="${esc(x.resp||"")}" placeholder="Como evitar ou reduzir"></td>
+      <td style="text-align:center"><input type="checkbox" data-rk="${k}" data-f="cli"${x.cli?" checked":""} title="Mostrar no Escopo e na Proposta"></td>
+      <td><button class="btn sm" data-rkrm="${k}">✕</button></td></tr>`;
+  const corpo=()=>{const emv=est.riscos.reduce((a,x)=>a+emvRisco(x),0);
+    return `<p class="muted">Cada risco: <b>probabilidade × impacto em horas = valor esperado</b>. A soma é a reserva justificada da estimativa quando a reserva está “pelo registro”. Marque <b>Cliente</b> para o risco aparecer no Escopo e na Proposta, com a resposta.</p>
+    <div class="tbl"><table><thead><tr><th>Risco</th><th style="width:170px">Demanda</th><th class="n" style="width:80px">Prob. %</th><th class="n" style="width:90px">Impacto</th><th class="n" style="width:80px">Esperado</th><th>Resposta</th><th style="width:56px">Cliente</th><th style="width:36px"></th></tr></thead>
+    <tbody>${est.riscos.length?est.riscos.map(linha).join(""):`<tr><td colspan="8" class="muted">Nenhum risco ainda.</td></tr>`}</tbody></table></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="rkAdd">+ Risco</button><select id="rkSug" style="flex:1;min-width:220px"><option value="">+ sugestões de riscos comuns…</option>${RISCOS_SUG.map((x,i)=>`<option value="${i}">${esc(x.desc)}</option>`).join("")}</select>
+    <span class="muted" style="align-self:center">Total esperado: <b>${hm(emv)}</b> (${hrs(emv)})</span></div>`};
+  const desenha=()=>{$("#mBody").innerHTML=corpo(); if(fech) $("#mBody").querySelectorAll("input,select,button").forEach(el=>el.disabled=true); ligar()};
+  const salva=()=>{persist(); renderEst(); if(typeof renderEscPrev==="function") renderEscPrev()};
+  const ligar=()=>{
+    const add=$("#rkAdd"); if(add) add.onclick=()=>{est.riscos.push({id:uid(),desc:"",prob:30,imp:240});salva();desenha()};
+    const sg=$("#rkSug"); if(sg) sg.onchange=()=>{const x=RISCOS_SUG[+sg.value]; if(x){est.riscos.push({id:uid(),...clone(x)});salva();desenha()}};
+  };
+  abrirModal("Registro de riscos — "+(est.nome||"estimativa"),"",[]); desenha();
+  const mb=$("#mBody");
+  mb.onchange=e=>{const t=e.target, d=t.dataset; if(d.rk===undefined||fech) return; const x=est.riscos[+d.rk]; if(!x) return;
+    if(d.f==="imp"){if(!t.value.trim()) x.imp=0; else {const r=lerTempo(t.value,"hr",null); if(!r||r.valor!=null){uiAlert("Não entendi o impacto. Use, por exemplo: 4h, 1d, 90m.");return} x.imp=Math.round(r.min)}}
+    else if(d.f==="prob") x.prob=Math.max(0,Math.min(100,+t.value||0));
+    else if(d.f==="cli") x.cli=t.checked;
+    else if(d.f==="dem"){if(t.value) x.dem=t.value; else delete x.dem}
+    else x[d.f]=t.value.trim();
+    salva(); desenha()};
+  mb.onclick=e=>{const b=e.target.closest("[data-rkrm]"); if(!b||fech) return; est.riscos.splice(+b.dataset.rkrm,1); salva(); desenha()};
+}
+const RISCOS_SUG=[
+  {desc:"Fornecedor sem tabela de preços atualizada",prob:40,imp:480,resp:"Pedir a tabela vigente antes do início e travar a versão no escopo"},
+  {desc:"Cliente sem padrão de nomenclatura e códigos",prob:50,imp:360,resp:"Definir o padrão na reunião de briefing"},
+  {desc:"Versão do Promob diferente da prevista",prob:20,imp:240,resp:"Confirmar a versão e o plugin antes da proposta"},
+  {desc:"Fichas técnicas incompletas ou desatualizadas",prob:40,imp:480,resp:"Lista de materiais obrigatórios no início do projeto"},
+  {desc:"Validação do cliente fora do prazo combinado",prob:35,imp:240,resp:"Ponto focal com prazo de 2 dias úteis nas premissas"},
+  {desc:"Mudança de linha ou acabamento durante a execução",prob:25,imp:720,resp:"Tratar como aditivo de escopo, com aceite"}];
 /* ================= MONTAGEM (banco por pontos, obras, calibração, ponte com o precificador) ================= */
 let mObraId=null;
 const MTG=()=>db.montagem;
