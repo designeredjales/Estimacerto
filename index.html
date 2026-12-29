@@ -273,6 +273,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
           <label>Data<input id="pData" type="date"></label>
           <label>Início previsto<input id="pInicio" type="date"></label>
           <label>Prazo do cliente<input id="pPrazo" type="date" title="Opcional: data que o cliente precisa"></label>
+          <label class="so-int" title="Tipo de projeto (ex.: Cozinhas, Dormitórios, Biblioteca completa). Agrupa as estimativas para a correção pelo histórico.">Categoria<input id="pCategoria" list="dlCategorias" placeholder="ex.: Cozinhas" style="width:150px"><datalist id="dlCategorias"></datalist></label>
           <label class="so-int">Perfil da estimativa<select id="pPerfil" title="Vale para todas as demandas; mude numa demanda específica só quando for exceção"></select></label>
         </div>
         <div id="pPerfilInfo" class="muted so-int" style="font-size:12px;margin-top:4px"></div>
@@ -289,6 +290,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
           <button class="btn" id="btnZoho">Orçamento Zoho Invoice</button>
           <button class="btn" id="btnZProj">Zoho Projects</button>
           <button class="btn" id="btnGestor" title="Envia a estimativa ao Gestor Diametro e traz de volta as horas registradas lá">Gestor ⇄</button>
+          <button class="btn" id="btnOpc" title="Proposta com três opções: Essencial, Profissional e Premium">Três opções</button>
           <button class="btn" id="btnProposta">Proposta premium</button>
           <button class="btn" id="btnIA">Assistente IA</button>
         </div>
@@ -314,6 +316,8 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
         <div id="margemBox"></div>
         <div id="realBox"></div>
         <div id="adtBox"></div>
+        <div id="opcBox"></div>
+        <div id="corrBox"></div>
         <div id="riscoBox"></div>
         <hr>
         <h3 style="margin-bottom:6px">Condições comerciais</h3>
@@ -486,6 +490,12 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
     <p class="muted">Junta todas as estimativas do Arquivo com “Real (min)” preenchido (vindo do Toggl ou digitado) e compara com o tempo-padrão do banco. Quanto mais amostras e menor a variação, maior a confiança para atualizar o padrão.</p>
     <div class="toolbar"><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="calFech"> somente estimativas fechadas</label></div>
     <div id="calOut"></div>
+  </div>
+  <div class="card">
+    <h2>Funil comercial</h2>
+    <p class="muted">Taxa de conversão das propostas: cada família de estimativas conta uma vez (a versão aprovada, ou a mais recente). Entra no funil ao <b>fechar</b> a estimativa, vira ganha ao <b>registrar a aprovação</b> (ou com o escopo assinado) e perdida ao <b>registrar a perda</b>, com o motivo.</p>
+    <div class="toolbar"><label style="flex-direction:row;align-items:center;gap:6px">Período<select id="funPer" style="width:auto"><option value="90">últimos 90 dias</option><option value="365" selected>últimos 12 meses</option><option value="tudo">tudo</option></select></label></div>
+    <div id="funilOut"></div>
   </div>
   <div class="card">
     <h2>Benchmark da rede</h2>
@@ -979,13 +989,20 @@ function lineMin(l){const md=medLinha(l); if(md&&md.tipo==="valor") return 0;
 // valor fixo de uma linha em medida de valor (R$ por unidade): a regra vale sobre a quantidade
 function lineValor(l){const md=medLinha(l); if(!md||md.tipo!=="valor") return 0; return arredMed(+l.qtd||0,md)*valorUnit(l)}
 // demanda entra nos totais, no Toggl e no Zoho só se não estiver em discussão nem ignorada
-const contaDem=d=>d.status!=="discussao"&&!d.ignorada&&!d.aditivo;
+// Três opções (Essencial / Profissional / Premium): cada demanda entra a partir de um nível; os totais mostram a opção escolhida
+// (ou a recomendada, enquanto o cliente não escolhe). Opções desligadas = tudo como antes.
+const OPC_PADRAO={on:false,nomes:["Essencial","Profissional","Premium"],desc:["Escopo base, o essencial para funcionar.","Escopo completo com os itens que mais geram resultado.","Tudo, com o acompanhamento mais próximo."],rec:2,sel:null};
+const opcDe=(e=est)=>e.opcoes&&e.opcoes.on?Object.assign({},OPC_PADRAO,e.opcoes):null;
+const nivelDem=d=>Math.min(3,Math.max(1,+d.opcao||1));
+const opcNivel=(e=est)=>{const o=opcDe(e); return o?(+o.sel||+o.rec||3):3};
+const contaDemBase=d=>d.status!=="discussao"&&!d.ignorada&&!d.aditivo;
+const contaDem=(d,e=est)=>contaDemBase(d)&&nivelDem(d)<=opcNivel(e);
 // Aditivo de escopo = demanda pedida depois do contrato. Fica fora do contrato original (escopo, proposta, Zoho Invoice);
 // aprovado, entra na execução (cronograma, Toggl, Zoho Projects) e no contrato atualizado.
 const ADT_ST={proposto:"Proposto",aprovado:"Aprovado",recusado:"Recusado"};
 const adtAprov=d=>!!(d.aditivo&&d.aditivo.status==="aprovado");
 const adtAberto=d=>!!(d.aditivo&&(d.aditivo.status||"proposto")==="proposto");
-const contaExec=d=>contaDem(d)||(adtAprov(d)&&d.status!=="discussao"&&!d.ignorada);
+const contaExec=(d,e=est)=>contaDem(d,e)||(adtAprov(d)&&d.status!=="discussao"&&!d.ignorada);
 const ANDAMENTO=[["nao_iniciada","Não iniciada"],["andamento","Em andamento"],["aguardando","Aguardando cliente"],["bloqueada","Bloqueada"],["concluida","Concluída"]];
 const andLabel=v=>(ANDAMENTO.find(a=>a[0]===v)||ANDAMENTO[0])[1];
 let mostrarIgn=false;
@@ -1020,14 +1037,14 @@ function emvDem(d,e=est){   // minutos de reserva que cabem à demanda: riscos d
   const rs=riscosEst(e); if(!rs.length) return 0;
   const k=d.id, proprio=rs.filter(r=>r.dem&&r.dem===k).reduce((a,r)=>a+emvRisco(r),0);
   const gerais=rs.filter(r=>!r.dem||!(e.demandas||[]).some(x=>x.id===r.dem)).reduce((a,r)=>a+emvRisco(r),0);
-  if(!gerais||!contaDem(d)) return proprio;
-  const base=x=>x.linhas.reduce((s2,l)=>s2+lineMin(l),0), tot=(e.demandas||[]).filter(contaDem).reduce((a,x)=>a+base(x),0);
+  if(!gerais||!contaDem(d,e)) return proprio;
+  const base=x=>x.linhas.reduce((s2,l)=>s2+lineMin(l),0), tot=(e.demandas||[]).filter(x=>contaDem(x,e)).reduce((a,x)=>a+base(x),0);
   return proprio+(tot?gerais*base(d)/tot:0);
 }
-function fatorDem(d,e=est){   // reserva de risco da demanda + gestão extra
-  const g=(+db.cfg.gest||0)/100;
-  if(e.reservaModo==="registro"){const b=d.linhas.reduce((s2,l)=>s2+lineMin(l),0); return 1+g+(b?emvDem(d,e)/b:0)}
-  return 1+((+riscoDe(d).pct||0))/100+g;
+function fatorDem(d,e=est){   // reserva de risco da demanda + gestão extra, × correção pelo histórico (classe de referência)
+  const g=(+db.cfg.gest||0)/100, k=e.correcao&&+e.correcao.fator>0?+e.correcao.fator:1;
+  if(e.reservaModo==="registro"){const b=d.linhas.reduce((s2,l)=>s2+lineMin(l),0); return (1+g+(b?emvDem(d,e)/b:0))*k}
+  return (1+((+riscoDe(d).pct||0))/100+g)*k;
 }
 // Três pontos (PERT): otimista e pessimista do processo (p.tO, p.tP, em minutos por unidade) ou provável × fatores de Parâmetros.
 function pertLinha(l){
@@ -1039,7 +1056,7 @@ function pertLinha(l){
 }
 function pertEst(e=est){
   let O=0,M=0,P=0,E=0,V=0,prop=0; const top=[];
-  (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return; d.linhas.forEach(l=>{const x=pertLinha(l); if(!x.m) return;
+  (e.demandas||[]).forEach(d=>{if(!contaDem(d,e)) return; d.linhas.forEach(l=>{const x=pertLinha(l); if(!x.m) return;
     O+=x.o;M+=x.m;P+=x.p;E+=(x.o+4*x.m+x.p)/6;V+=((x.p-x.o)/6)**2; if(x.proprio) prop+=x.m;
     const pr=proc(l.cod); top.push({nome:`${l.cod?l.cod+" · ":""}${pr?pr.nome:(l.desc||"Atividade")}${l.det?" — "+l.det:""}`,dem:d.nome,amp:x.p-x.o,x})})});
   top.sort((a,b)=>b.amp-a.amp);
@@ -1054,19 +1071,19 @@ function calc(e=est){
   const adt={aprov:{n:0,h:0,valor:0,custo:0},prop:{n:0,h:0,valor:0,custo:0}};
   // horas (com reservas) que decidem as faixas de preço
   const hDe=d=>d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d,e)/60, hTot={est:0};
-  (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return;const h=hDe(d),id=perfilDe(d,e).id;hTot.est+=h;hTot[id]=(hTot[id]||0)+h});
+  (e.demandas||[]).forEach(d=>{if(!contaDem(d,e)) return;const h=hDe(d),id=perfilDe(d,e).id;hTot.est+=h;hTot[id]=(hTot[id]||0)+h});
   const faixasAplic={};
   (e.demandas||[]).forEach(d=>{
     const t=d.linhas.reduce((s,l)=>s+lineMin(l),0), f=fatorDem(d,e), pf=perfilDe(d,e), hd=t*f/60;
     porDem.push(t);
-    const bH=pf.faixaBase==="demanda"?hd:pf.faixaBase==="perfil"?(contaDem(d)?hTot[pf.id]:(hTot[pf.id]||0)+hd):(contaDem(d)?hTot.est:hTot.est+hd), fx=precoFaixa(pf,bH), taxa=fx.taxa;
-    if(fx.k!=null&&contaDem(d)&&hd>0){const ch=pf.id+"|"+(pf.faixaBase==="demanda"?d.nome:"");faixasAplic[ch]=faixasAplic[ch]||{perfil:pf.nome,base:pf.faixaBase||"estimativa",dem:pf.faixaBase==="demanda"?d.nome:"",fx}}
+    const bH=pf.faixaBase==="demanda"?hd:pf.faixaBase==="perfil"?(contaDem(d,e)?hTot[pf.id]:(hTot[pf.id]||0)+hd):(contaDem(d,e)?hTot.est:hTot.est+hd), fx=precoFaixa(pf,bH), taxa=fx.taxa;
+    if(fx.k!=null&&contaDem(d,e)&&hd>0){const ch=pf.id+"|"+(pf.faixaBase==="demanda"?d.nome:"");faixasAplic[ch]=faixasAplic[ch]||{perfil:pf.nome,base:pf.faixaBase||"estimativa",dem:pf.faixaBase==="demanda"?d.nome:"",fx}}
     const fixo=d.linhas.reduce((s2,l)=>s2+lineValor(l),0), vd=hd*taxa+fixo, cd=hd*(+pf.custo||0);
     porDemVal.push({valor:vd,custo:cd,margem:vd?(vd-cd)/vd*100:0,taxa,fx,fixo});
     if(d.aditivo&&!d.ignorada&&d.status!=="discussao"){const k=adtAprov(d)?"aprov":adtAberto(d)?"prop":null;
       if(k){const b=adt[k]; b.n++; b.h+=t*f; b.valor+=vd; b.custo+=cd}}
-    if(!contaExec(d)) return;
-    const noContrato=contaDem(d);
+    if(!contaExec(d,e)) return;
+    const noContrato=contaDem(d,e);
     if(noContrato){base+=t; res+=t*(f-1); valor+=vd; custo+=cd;
       porAnd[d.andamento||"nao_iniciada"]=(porAnd[d.andamento||"nao_iniciada"]||0)+t}
     d.linhas.forEach(l=>{
@@ -1239,15 +1256,18 @@ function renderEstBar(){
     <span class="pill">v${est.versao||1}</span>
     ${est.aprovacao?`<span class="pill h" title="${esc(est.aprovacao.canal||"")}">Aprovada em ${new Date(est.aprovacao.em).toLocaleDateString("pt-BR")} · ${esc(est.aprovacao.nome)}</span>`:""}
     <span class="pill ${fechada?"st-f":"st-r"}">${fechada?"Fechada em "+new Date(est.fechadaEm||Date.now()).toLocaleDateString("pt-BR"):"Rascunho"}</span>
+    ${est.perda?`<span class="pill w" title="${esc(est.perda.obs||"")}">Perdida em ${new Date(est.perda.em).toLocaleDateString("pt-BR")} · ${esc(est.perda.motivo)}</span>`:""}
+    ${opcDe()?`<span class="pill" title="Proposta com três opções">${opcDe().sel?"Opção escolhida: ":"Na tela: "}${esc(opcDe().nomes[opcNivel()-1])}</span>`:""}
     ${est.arquivada?'<span class="pill st-a">arquivada</span>':""}
     <span style="flex:1"></span>
     ${fechada?'<button class="btn" id="btnReabrir">Reabrir para edição</button>':'<button class="btn pri" id="btnFechar">Fechar estimativa</button>'}
     <button class="btn" id="btnAditivo" title="Pedido do cliente depois do contrato: orça com o mesmo banco, aprova à parte e gera o termo de aditivo">+ Aditivo</button>
     <button class="btn" id="btnNovaVersao">Nova versão</button>
     <button class="btn" id="btnSalvarTpl">Salvar como template</button>
-    ${fechada?`<button class="btn" id="btnAprov">${est.aprovacao?"Aprovação…":"Registrar aprovação"}</button>`:""}`;
+    ${fechada?`<button class="btn" id="btnAprov">${est.aprovacao?"Aprovação…":"Registrar aprovação"}</button>`:""}
+    ${fechada&&!est.aprovacao?`<button class="btn" id="btnPerda" title="Proposta não convertida: registra o motivo para o funil comercial">${est.perda?"Perda…":"Registrar perda"}</button>`:""}`;
   ["btnToggl","btnZoho"].forEach(id=>{const b=document.getElementById(id);b.disabled=!fechada;b.title=fechada?"":"Feche a estimativa para liberar"});
-  ["btnNovaDem","btnXmind","btnExemplo","btnClear","pNome","pResp","pData","btnIA","pPerfil"].forEach(id=>document.getElementById(id).disabled=fechada);
+  ["btnNovaDem","btnXmind","btnExemplo","btnClear","pNome","pResp","pData","btnIA","pPerfil","pCategoria"].forEach(id=>document.getElementById(id).disabled=fechada);
   {const b=document.getElementById("btnZProj");b.disabled=!fechada;b.title=fechada?"":"Feche a estimativa para liberar"}
 }
 // Textos por demanda: descrição (vai para o cliente), critérios de aceite e observações internas
@@ -1283,7 +1303,7 @@ function renderEstCorpo(){
    $("#pResp").placeholder=respDe(pe)||"Nome";
    $("#pPerfil").innerHTML=db.cfg.perfis.map(x=>`<option value="${esc(x.id)}" ${x.id===pe.id?"selected":""}>${optPerfil(x)}</option>`).join("");
    $("#pPerfilInfo").innerHTML=exc.length?`${exc.length} demanda${exc.length>1?"s":""} com perfil próprio: ${exc.map(d=>`<b>${esc(d.nome)}</b> (${esc(perfilDe(d).nome)})`).join(", ")}. ${est.status!=="fechada"?'<button class="btn sm" id="pPerfilLimpar">Usar o da estimativa em todas</button>':""}`:""}
-  $("#pNome").value=est.nome||""; $("#pInicio").value=inicioDe(est); $("#pPrazo").value=est.prazo||""; $("#pResp").value=est.resp||""; $("#pData").value=est.data||"";
+  $("#pNome").value=est.nome||""; $("#pCategoria").value=est.categoria||""; $("#dlCategorias").innerHTML=[...new Set(todasEstimativas().map(e=>e.categoria).filter(Boolean))].sort().map(c=>`<option value="${esc(c)}">`).join(""); $("#pInicio").value=inicioDe(est); $("#pPrazo").value=est.prazo||""; $("#pResp").value=est.resp||""; $("#pData").value=est.data||"";
   const r=calc();
 
   $("#demList").innerHTML=est.demandas.map((d,di)=>{
@@ -1328,6 +1348,7 @@ function renderEstCorpo(){
           <option value="estimar" ${!disc?"selected":""}>Estimar</option>
           <option value="discussao" ${disc?"selected":""}>Em discussão (não soma)</option>
         </select>`}
+        ${opcDe()&&!ad?`<select data-d="${di}" data-dk="opcao" class="so-int" style="width:auto" title="A partir de qual opção esta demanda entra na proposta">${opcDe().nomes.map((n,k)=>`<option value="${k+1}" ${nivelDem(d)===k+1?"selected":""}>${k===0?"Em todas":"A partir do "+esc(n)}</option>`).join("")}</select>${!disc&&nivelDem(d)>opcNivel()?`<span class="pill w" title="Entra só a partir da opção ${esc(opcDe().nomes[nivelDem(d)-1])}">fora da opção ${esc(opcDe().nomes[opcNivel()-1])}</span>`:""}`:""}
         <select data-d="${di}" data-dk="andamento" class="and and-${d.andamento||"nao_iniciada"}" title="Status de andamento">${ANDAMENTO.map(([k,l])=>`<option value="${k}" ${(d.andamento||"nao_iniciada")===k?"selected":""}>${l}</option>`).join("")}</select>
         <span class="pill">${hm(r.porDem[di])}</span>
         <button class="btn sm noprint" data-dign="${di}" title="Tirar dos totais, Toggl e Zoho sem excluir">Ignorar</button>
@@ -1375,7 +1396,7 @@ function renderEstCorpo(){
   const crr=cronograma(); $("#kDias").textContent=crr.entrega?fmtD(crr.entrega):"—";
   $("#kDias").title=`${crr.dias} dias úteis a partir de ${fmtD(crr.ini)}`; $("#kDias").classList.toggle("diff",!!(est.prazo&&crr.entrega>est.prazo)); $("#kDias").classList.toggle("up",!!(est.prazo&&crr.entrega>est.prazo));
   $("#kValor").textContent=brl(r.final); $("#kValor").title=r.desc?`Estimado ${brl(r.valor)} − ${r.fech.descRot} ${brl(r.desc)}`:"";
-  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max); renderRisco(r);
+  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max); renderRisco(r); renderOpcBox(); renderCorr(r);
   const alvo=+c.margemAlvo||0, abaixo=r.valor&&r.margemPct<alvo;
   const fxTxt=r.faixas.map(a=>{const x=a.fx;return `<p class="muted fxap"><b>${esc(a.perfil)}</b>${a.dem?` · ${esc(a.dem)}`:""}: ${num(x.H)} h (${BASE_FX[a.base]}) → faixa ${x.k+1}/${x.n} (${x.de?"acima de "+num(x.de):"até"}${x.ate<Infinity?(x.de?" até ":" ")+num(x.ate)+" h":" h"}) · <b>${brl(x.taxa)}/h</b>${x.modo==="escalonada"?" efetivo (escalonado)":""}${x.protegido?` · degrau protegido: total mínimo ${brl(x.protegido)}`:""}${x.prox?` · faltam ${num(x.prox.em-x.H)} h para ${brl(x.prox.preco)}/h`:""}</p>`}).join("");
   $("#margemBox").innerHTML=r.valor?fxTxt+(r.desc?`<p class="muted fxap">Valor estimado ${brl(r.valor)} · ${esc(r.fech.descRot)} ${r.fech.descTipo==="pct"?num(r.fech.pct)+"%":""} −${brl(r.desc)} → <b>${brl(r.final)}</b>. A margem abaixo já considera o desconto.</p>`:"")+`<div class="mgrid">
@@ -1393,7 +1414,7 @@ function renderEstCorpo(){
   $("#barsDem").innerHTML=bars(est.demandas.map((d,i)=>[d.nome,r.porDem[i],!contaDem(d)]).filter((a,i)=>a[1]>0&&!est.demandas[i].ignorada));
   $("#andBox").innerHTML=r.base?ANDAMENTO.filter(([k])=>r.porAnd[k]).map(([k,l])=>`<div class="bar"><span><span class="and and-${k}">${esc(l)}</span></span><i style="width:${r.porAnd[k]/r.base*100}%"></i><span class="n" style="text-align:right">${num(r.porAnd[k]/r.base*100,0)}%</span></div>`).join(""):"";
   $("#barsFase").innerHTML=bars(Object.entries(r.porFase).sort((a,b)=>b[1]-a[1]));
-  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (${est.reservaModo==="registro"?"valor esperado do registro de riscos":"risco de cada demanda"}${c.gest?` + ${c.gest}% gestão`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.${r.ganhoCurva>=30?` A curva de aprendizagem já reduziu ${hrs(r.ganhoCurva)} nos itens repetidos.`:""}`:"";
+  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (${est.reservaModo==="registro"?"valor esperado do registro de riscos":"risco de cada demanda"}${c.gest?` + ${c.gest}% gestão`:""}${est.correcao?` × correção ${num(est.correcao.fator,2)} pelo histórico`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.${r.ganhoCurva>=30?` A curva de aprendizagem já reduziu ${hrs(r.ganhoCurva)} nos itens repetidos.`:""}`:"";
 }
 
 const dl=$("#demList");
@@ -1410,6 +1431,7 @@ dl.addEventListener("change",e=>{
   if(t.dataset.adtm!==undefined){d.aditivo.motivo=t.value.trim();persist();return}
   if(t.dataset.adts!==undefined){statusAditivo(d,t.value);return}
   if(t.dataset.dk==="perfil"){if(!t.value||t.value===perfilEst().id) delete d.perfil; else d.perfil=t.value}
+  else if(t.dataset.dk==="opcao"){if(+t.value>1) d.opcao=+t.value; else delete d.opcao}
   else if(t.dataset.dk){d[t.dataset.dk]=t.value}
   else if(t.dataset.k){
     const l=d.linhas[+t.dataset.l], k=t.dataset.k;
@@ -1693,6 +1715,7 @@ $("#pPerfilInfo").addEventListener("click",async e=>{if(e.target.id!=="pPerfilLi
   if(!await uiConfirm(`Tirar o perfil próprio das demandas e usar “${perfilEst().nome}” em todas?`)) return;
   est.demandas.forEach(d=>delete d.perfil);persist();renderEst();renderArquivo();renderEsc()});
 $("#pPrazo").addEventListener("change",e=>{est.prazo=e.target.value||null;persist();renderEst();renderCron()});
+$("#pCategoria").addEventListener("change",e=>{const v=e.target.value.trim(); if(v) est.categoria=v; else delete est.categoria; persist(); renderEst(); renderFunil()});
 ["pNome","pResp","pData"].forEach(id=>$("#"+id).addEventListener("input",e=>{
   est[{pNome:"nome",pResp:"resp",pData:"data"}[id]]=e.target.value; persist();
 }));
@@ -2173,7 +2196,7 @@ function renderArquivo(){
   let mes="", h="";
   lista.forEach(e=>{
     const m=mesFmt(dataDe(e)); if(m!==mes){mes=m;h+=`<tr class="mes"><td colspan="6">${esc(m)}</td></tr>`}
-    const r=calc(e), pc=r.base?Math.round((r.porAnd.concluida||0)/r.base*100):0, st=e.arquivada?'<span class="pill st-a">arquivada</span>':e.aprovacao?'<span class="pill h">aprovada</span>':e.status==="fechada"?'<span class="pill st-f">fechada</span>':'<span class="pill st-r">rascunho</span>';
+    const r=calc(e), pc=r.base?Math.round((r.porAnd.concluida||0)/r.base*100):0, st=e.arquivada?'<span class="pill st-a">arquivada</span>':e.aprovacao?'<span class="pill h">aprovada</span>':e.perda?'<span class="pill w">perdida</span>':e.status==="fechada"?'<span class="pill st-f">fechada</span>':'<span class="pill st-r">rascunho</span>';
     h+=`<tr class="${e.id===est.id?"cur":""}"><td><b>${esc(e.nome||"(sem nome)")}</b> <span class="pill">v${e.versao||1}</span>${e.id===est.id?' <span class="muted">· aberta</span>':""}</td>
       <td>${st}${(e.catalogo||"promob")!=="promob"?` <span class="pill">${esc(catNome(e.catalogo))}</span>`:""}${pc?` <span class="muted">${pc}% concluído</span>`:""}</td><td class="n">${hrs(r.total)}${r.valor?`<div class="so-int ${r.margemPct<(+db.cfg.margemAlvo||0)?"diff up":"diff down"}">margem ${num(r.margemPct,0)}%</div>`:""}</td><td class="n">${brl(r.final)}${r.desc?`<div class="muted" style="font-size:11px">com desconto</div>`:""}</td>
       <td class="muted" title="Atualizada em ${new Date(e.atualizadoEm||0).toLocaleString("pt-BR")}">${e.data?new Date(e.data+"T12:00:00").toLocaleDateString("pt-BR"):""}</td>
@@ -2186,7 +2209,7 @@ function novaVersao(id){
   if(id===est.id) persist();
   const fam=src.familia||src.id, v=Math.max(...Object.values(arq.estimativas).filter(e=>(e.familia||e.id)===fam).map(e=>e.versao||1))+1;
   const t=Date.now(), nid=uid();
-  arq.estimativas[nid]={...clone(src),curvaFix:undefined,gestorEnvio:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
+  arq.estimativas[nid]={...clone(src),curvaFix:undefined,gestorEnvio:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,perda:null,correcao:undefined,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
   Sync.est(nid); save(K_ARQ,arq); abrirEstimativa(nid);
 }
 $("#arqCli").onchange=e=>{arqCliSel=e.target.value;renderArquivo()};
@@ -2249,6 +2272,7 @@ $("#estBar").addEventListener("click",async e=>{
     persist(); renderEst();
     const cb=document.querySelectorAll('#demList .combo[data-cb="p"] input'); if(cb.length) cb[cb.length-1].focus();
   }else if(id==="btnNovaVersao") novaVersao(est.id);
+  else if(id==="btnPerda") registrarPerda();
   else if(id==="btnAprov"){
     if(est.aprovacao){
       if(await uiConfirm(`Aprovada por ${est.aprovacao.nome} em ${new Date(est.aprovacao.em).toLocaleString("pt-BR")} (${est.aprovacao.canal||"—"}). Remover o registro?`,{ok:"Remover aprovação",cancel:"Manter"})){est.aprovacao=null;persist();renderEst();renderArquivo()}
@@ -2256,7 +2280,7 @@ $("#estBar").addEventListener("click",async e=>{
     }
     const nome=(await uiPrompt("Quem aprovou (nome do cliente)?")||"").trim(); if(!nome) return;
     const canal=(await uiPrompt("Por onde (WhatsApp, e-mail, assinatura no PDF…)?","WhatsApp")||"").trim();
-    est.aprovacao={nome,canal,em:Date.now()}; persist(); renderEst(); renderArquivo(); uiAlert("Aprovação registrada. Próximo passo: enviar ao Zoho Projects e ao Toggl.");
+    est.aprovacao={nome,canal,em:Date.now()}; delete est.perda; persist(); renderEst(); renderArquivo(); renderFunil(); uiAlert("Aprovação registrada. Próximo passo: enviar ao Zoho Projects e ao Toggl.");
   }
   else if(id==="btnSalvarTpl"){
     const nome=(await uiPrompt("Nome do template:",est.nome)||"").trim(); if(!nome) return;
@@ -3222,6 +3246,7 @@ $("#btnZoho").onclick=async()=>{
 const CFG={cMargem:"margemAlvo",cHdia:"hdia",cEquipe:"equipe",cGest:"gest",cOti:"oti",cPes:"pes",cCurva:"curva"};
 const EMP={eNome:"nome",eAss:"assinatura",eCargo:"cargo",eCont:"contato",eMantra:"mantra",eMail:"email",eZap:"whatsapp"};
 Object.entries(EMP).forEach(([id,k])=>$("#"+id).addEventListener("change",e=>{db.cfg.empresa[k]=e.target.value.trim();persist()}));
+$("#funPer").addEventListener("change",renderFunil);
 $("#cMc").addEventListener("change",e=>{db.cfg.mc=e.target.checked;persist();renderEst()});
 $("#eFer").addEventListener("change",e=>{
   db.cfg.feriados=e.target.value.split(/\n|,|;/).map(x=>x.trim()).filter(Boolean).map(x=>{const m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(x);return m?`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`:/^\d{4}-\d{2}-\d{2}$/.test(x)?x:null}).filter(Boolean);
@@ -3504,7 +3529,7 @@ function propPadrao(){
 }
 function propostaHTML(p){
   const r=calc(), cr=cronograma(), emp=db.cfg.empresa, cli=(arq.clientes[est.clienteId]||{}).nome||"", rasc=est.status!=="fechada";
-  const dems=est.demandas.map((d,i)=>({d,i})).filter(({d})=>contaDem(d)&&d.linhas.length);
+  const op=opcDe(), dems=est.demandas.map((d,i)=>({d,i})).filter(({d})=>(op?contaDemBase(d):contaDem(d))&&d.linhas.length);
   const fasesUsadas=fases().filter(f=>dems.some(({d})=>d.linhas.some(l=>lineFase(l)===f)));
   const val=new Date(Date.now()+(+p.validade||15)*864e5).toLocaleDateString("pt-BR");
   const li=t=>String(t||"").split("\n").map(x=>x.trim()).filter(Boolean);
@@ -3512,10 +3537,10 @@ function propostaHTML(p){
   const escopo=dems.map(({d,i})=>{
     const grupos={}; d.linhas.forEach(l=>{const pr=proc(l.cod), g=pr?(pr.grupo||pr.fase):"Atividades específicas"; (grupos[g]=grupos[g]||[]).push((pr?pr.nome:l.desc)+(l.det?` — ${l.det}`:"")+(l.qtd>1?` (${num(l.qtd,0)})`:""))});
     const it=cr.itens.find(x=>x.di===i);
-    return `<section class="dem"><h3>${e(d.nome)}</h3>${(d.escopo||{}).briefing?`<p>${e(d.escopo.briefing).replace(/\n/g,"<br>")}</p>`:""}
+    return `<section class="dem"><h3>${e(d.nome)}${op&&nivelDem(d)>1?` <span class="meta">· a partir da opção ${e(op.nomes[nivelDem(d)-1])}</span>`:""}</h3>${(d.escopo||{}).briefing?`<p>${e(d.escopo.briefing).replace(/\n/g,"<br>")}</p>`:""}
       <div class="cols">${Object.entries(grupos).map(([g,ls])=>`<div><h4>${e(g)}</h4><ul>${[...new Set(ls)].map(x=>`<li>${e(x)}</li>`).join("")}</ul></div>`).join("")}</div>
       ${it?`<p class="meta">Prazo: ${fmtD(it.dataIni)} a ${fmtD(it.dataFim)}${p.mostrarHoras?` · ${num(it.h)} h`:""}</p>`:""}</section>`}).join("");
-  const inv=dems.map(({d,i})=>`<tr><td>${e(d.nome)}</td>${p.mostrarHoras?`<td class="n">${num(d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d)/60)} h</td>`:""}<td class="n">${brl(r.porDemVal[i].valor)}</td></tr>`).join("");
+  const inv=(op?dems.filter(({d})=>contaDem(d)):dems).map(({d,i})=>`<tr><td>${e(d.nome)}${op&&nivelDem(d)>1?` <span class="meta">(${e(op.nomes[nivelDem(d)-1])})</span>`:""}</td>${p.mostrarHoras?`<td class="n">${num(d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d)/60)} h</td>`:""}<td class="n">${brl(r.porDemVal[i].valor)}</td></tr>`).join("");
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(p.titulo)} — ${e(cli)}</title>
 <style>
 :root{--ink:#1d1c1a;--mut:#6b6862;--acc:#9a5b1e;--line:#e3dfd7;--soft:#f5f2ec}
@@ -3540,6 +3565,9 @@ table{width:100%;border-collapse:collapse;font-family:system-ui,sans-serif;font-
 .aceite{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 18px}.bt{display:inline-block;background:var(--acc);color:#fff;text-decoration:none;font:600 14px system-ui;padding:10px 16px;border-radius:6px}
 .assin{display:grid;grid-template-columns:1fr 1fr;gap:24px;font:13px/1.5 system-ui;color:var(--mut);margin-top:16px}
 .rasc{position:fixed;top:12px;right:12px;font:700 12px system-ui;background:#b4541a;color:#fff;padding:4px 10px;border-radius:4px}
+.opc{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0 8px;font-family:system-ui,sans-serif}.opc>div{border:1px solid var(--line);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:6px}
+.opc .rec{border:2px solid var(--acc);background:var(--soft)}.opc .tag{font:700 11px system-ui;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}.opc h3{margin:0;font-size:20px}.opc .pr{font-size:24px;font-weight:700}.opc ul{list-style:none;padding:0;margin:6px 0 0;font-size:13px}.opc li{padding:3px 0;border-bottom:1px dashed var(--line)}.opc li.no{color:#b5b0a6;text-decoration:line-through}.opc p{margin:0;font-size:13px;color:var(--mut)}
+@media (max-width:700px){.opc{grid-template-columns:1fr}}
 @media print{.aceite{display:none}.capa{min-height:96vh;page-break-after:always}.dem{page-break-inside:avoid}.rasc{position:absolute}}
 </style></head><body>${rasc?'<div class="rasc">RASCUNHO</div>':""}
 <div class="pg"><div class="capa"><div class="emp">${e(emp.nome)}</div>
@@ -3557,6 +3585,7 @@ ${r.desc?`<tr class="sub"><td>Valor total</td>${p.mostrarHoras?`<td class="n">${
 <tr class="tot"><td>Investimento final</td>${p.mostrarHoras?"<td></td>":""}<td class="n">${brl(r.final)}</td></tr>`
 :`<tr class="tot"><td>Total</td>${p.mostrarHoras?`<td class="n">${num(r.total/60)} h</td>`:""}<td class="n">${brl(r.final)}</td></tr>`}</tbody></table>
 ${p.extenso!==false?`<p class="ext">${brl(r.final)} (${e(extenso(r.final))})</p>`:""}
+${op?opcoesHTML(op,dems,e):""}
 ${pagHTML(r.fech.pg)}
 ${CLASSES[est.classe]?`<p class="ext">Classe da estimativa: ${e(classeTxt(est.classe))}.</p>`:""}
 <h2>7 · Premissas</h2><ul>${li(p.premissas).map(x=>`<li>${e(x)}</li>`).join("")}${riscosEst().filter(x=>x.cli&&x.desc).map(x=>`<li><b>Risco considerado:</b> ${e(x.desc)}${x.resp?` — ${e(x.resp)}`:""}</li>`).join("")}</ul>
@@ -4420,7 +4449,7 @@ function betaPert(o,m,p,rnd){if(p-o<1e-9) return m; const a=1+4*(m-o)/(p-o), b=1
 function desvioMedido(){return todasEstimativas().filter(e=>e.id!==est.id).map(e=>{const r=calc(e);return r.base&&r.estComReal>=r.base*0.5?r.real/r.estComReal:null}).filter(x=>x>0)}
 const mcCache=new Map();
 function monteCarlo(e=est,N=5000){
-  const ls=[]; (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return; const g=1+(+db.cfg.gest||0)/100; d.linhas.forEach(l=>{const x=pertLinha(l); if(x.m) ls.push([x.o*g,x.m*g,x.p*g])})});
+  const ls=[]; (e.demandas||[]).forEach(d=>{if(!contaDem(d,e)) return; const g=1+(+db.cfg.gest||0)/100; d.linhas.forEach(l=>{const x=pertLinha(l); if(x.m) ls.push([x.o*g,x.m*g,x.p*g])})});
   const rs=e.reservaModo==="registro"?riscosEst(e).filter(r=>+r.prob>0&&+r.imp>0).map(r=>[Math.min(1,+r.prob/100),+r.imp]):[];
   const med=desvioMedido(), modo=med.length>=10?"medido":"digitado";
   const key=JSON.stringify([ls,rs,modo,modo==="medido"?med:0,N]); if(mcCache.has(key)) return mcCache.get(key);
@@ -4506,6 +4535,114 @@ const RISCOS_SUG=[
   {desc:"Fichas técnicas incompletas ou desatualizadas",prob:40,imp:480,resp:"Lista de materiais obrigatórios no início do projeto"},
   {desc:"Validação do cliente fora do prazo combinado",prob:35,imp:240,resp:"Ponto focal com prazo de 2 dias úteis nas premissas"},
   {desc:"Mudança de linha ou acabamento durante a execução",prob:25,imp:720,resp:"Tratar como aditivo de escopo, com aceite"}];
+
+/* ================= ONDA 3: VENDER MAIS (três opções, correção pelo histórico, funil comercial) ================= */
+function valoresOpcoes(e=est){const o=opcDe(e); if(!o) return null;
+  return [1,2,3].map(k=>{const r=calc({...e,opcoes:{...o,sel:k}});return {k,nome:o.nomes[k-1],desc:o.desc[k-1],final:r.final,total:r.total,n:(e.demandas||[]).filter(d=>contaDemBase(d)&&d.linhas.length&&nivelDem(d)<=k).length}})}
+function opcoesHTML(o,dems,e){
+  const vs=valoresOpcoes(), wa=String(db.cfg.empresa.whatsapp||"").replace(/\D/g,""), cli=(arq.clientes[est.clienteId]||{}).nome||"";
+  return `<h3 style="margin-top:26px">Escolha a opção</h3><div class="opc">${vs.map(v=>`<div class="${v.k===+o.rec?"rec":""}">${v.k===+o.rec?'<span class="tag">Recomendada</span>':'<span class="tag" style="color:transparent">·</span>'}
+    <h3>${e(v.nome)}</h3><p>${e(v.desc||"")}</p><span class="pr">${brl(v.final)}</span>
+    <ul>${dems.map(({d})=>`<li class="${nivelDem(d)<=v.k?"":"no"}">${nivelDem(d)<=v.k?"✓":"—"} ${e(d.nome)}</li>`).join("")}</ul>
+    ${wa?`<a class="bt" style="margin-top:8px;text-align:center" href="https://wa.me/${e(wa)}?text=${encodeURIComponent(`Escolho a opção ${v.nome} da proposta — ${cli} · ${est.nome} v${est.versao||1} (${brl(v.final)}).`)}">Quero o ${e(v.nome)}</a>`:""}</div>`).join("")}</div>
+    <p class="ext">As condições de pagamento abaixo valem para a opção escolhida.${o.sel?` Opção escolhida: <b>${e(o.nomes[o.sel-1])}</b>.`:""}</p>`;
+}
+function renderOpcBox(){const b=$("#opcBox"); if(!b) return; const o=opcDe(); if(!o){b.innerHTML="";return}
+  const vs=valoresOpcoes(), n=opcNivel();
+  b.innerHTML=`<hr><div style="font-size:13px"><b>Três opções</b> <span class="muted">· ${o.sel?"escolhida pelo cliente":"na tela: a recomendada"}</span>
+    <table style="width:100%;margin-top:4px;font-size:13px"><tbody>${vs.map(v=>`<tr${v.k===n?' style="font-weight:700"':""}><td>${esc(v.nome)}${v.k===+o.rec?' <span class="pill h" style="font-size:10px">recomendada</span>':""}</td><td class="n">${hrs(v.total)}</td><td class="n">${brl(v.final)}</td></tr>`).join("")}</tbody></table>
+    <button class="btn sm" id="opcEdit" style="margin-top:4px">Configurar opções</button></div>`;
+  $("#opcEdit").onclick=abrirOpcoes;
+}
+function abrirOpcoes(){
+  const fech=est.status==="fechada";
+  if(!est.opcoes) est.opcoes=clone(OPC_PADRAO);
+  const o=Object.assign({},OPC_PADRAO,est.opcoes); est.opcoes=o;
+  const corpo=()=>{const vs=o.on?valoresOpcoes():null, dems=est.demandas.map((d,i)=>({d,i})).filter(({d})=>contaDemBase(d));
+    return `<p class="muted">A técnica de ancoragem: em vez de “fecha ou não fecha”, o cliente escolhe <b>qual</b> opção. Cada demanda entra a partir de um nível; o Premium leva tudo. Enquanto o cliente não escolhe, os totais da estimativa, o escopo, o Toggl e o Zoho usam a <b>recomendada</b>. A proposta premium mostra as três lado a lado, com um botão de escolha por opção.</p>
+    <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="opOn"${o.on?" checked":""}> <b>Proposta com três opções</b></label>
+    ${o.on?`<div class="row" style="margin-top:10px">${[0,1,2].map(k=>`<div style="flex:1;min-width:200px;border:1px solid var(--line);border-radius:8px;padding:10px">
+        <label>Nome<input data-opn="${k}" value="${esc(o.nomes[k])}"></label>
+        <label style="margin-top:6px">Descrição curta<input data-opd="${k}" value="${esc(o.desc[k]||"")}"></label>
+        <p style="margin:8px 0 0"><b>${brl(vs[k].final)}</b> <span class="muted">· ${hrs(vs[k].total)} · ${vs[k].n} demanda${vs[k].n===1?"":"s"}</span></p>
+        <label style="flex-direction:row;align-items:center;gap:6px;margin-top:6px;font-weight:400"><input type="radio" name="opRec" value="${k+1}"${+o.rec===k+1?" checked":""}> recomendada</label>
+        <label style="flex-direction:row;align-items:center;gap:6px;font-weight:400"><input type="radio" name="opSel" value="${k+1}"${+o.sel===k+1?" checked":""}> escolhida pelo cliente</label></div>`).join("")}</div>
+      <p class="muted" style="margin:6px 0 0">${o.sel?`<button class="btn sm" id="opSemSel">Desfazer escolha</button> `:""}${vs[0].final===vs[2].final?'<span class="pill w">as três opções têm o mesmo valor: defina a partir de qual opção cada demanda entra</span>':""}</p>
+      <div class="tbl" style="margin-top:10px"><table><thead><tr><th>Demanda</th><th style="width:220px">Entra a partir de</th><th class="n" style="width:110px">Valor</th></tr></thead><tbody>
+      ${dems.map(({d,i})=>`<tr><td>${esc(d.nome)}</td><td><select data-opdem="${i}">${o.nomes.map((n,k)=>`<option value="${k+1}"${nivelDem(d)===k+1?" selected":""}>${k===0?"Todas as opções":esc(n)+(k===1?" e "+esc(o.nomes[2]):"")}</option>`).join("")}</select></td><td class="n">${brl(calc({...est,opcoes:{...o,sel:3}}).porDemVal[i].valor)}</td></tr>`).join("")}</tbody></table></div>`:""}`};
+  const desenha=()=>{$("#mBody").innerHTML=corpo(); if(fech) $("#mBody").querySelectorAll("input,select,button").forEach(el=>{if(el.name!=="opSel"&&el.id!=="opSemSel") el.disabled=true})};
+  const salva=()=>{persist(); renderEst(); if(typeof renderEscPrev==="function") renderEscPrev(); desenha()};
+  abrirModal("Três opções — "+(est.nome||"estimativa"),"",[]); desenha();
+  const mb=$("#mBody");
+  mb.onchange=e=>{const t=e.target;
+    if(t.id==="opOn"){o.on=t.checked; return salva()}
+    if(t.dataset.opn!==undefined){o.nomes[+t.dataset.opn]=t.value.trim()||OPC_PADRAO.nomes[+t.dataset.opn]; return salva()}
+    if(t.dataset.opd!==undefined){o.desc[+t.dataset.opd]=t.value.trim(); return salva()}
+    if(t.name==="opRec"){o.rec=+t.value; return salva()}
+    if(t.name==="opSel"){o.sel=+t.value; return salva()}
+    if(t.dataset.opdem!==undefined){const d=est.demandas[+t.dataset.opdem]; if(+t.value>1) d.opcao=+t.value; else delete d.opcao; return salva()}};
+  mb.onclick=e=>{if(e.target.id==="opSemSel"){o.sel=null; salva()}};
+}
+$("#btnOpc").onclick=abrirOpcoes;
+
+// Classe de referência (Flyvbjerg): o histórico real das estimativas da mesma categoria corrige a nova.
+function refClasse(e=est){
+  const chave=e.categoria?{tipo:"categoria",v:e.categoria,rot:`categoria “${e.categoria}”`}:{tipo:"catalogo",v:e.catalogo||"promob",rot:`catálogo ${catNome(e.catalogo||"promob")}`};
+  const am=todasEstimativas().filter(x=>x.id!==e.id&&x.familia!==e.familia&&(chave.tipo==="categoria"?x.categoria===chave.v:!x.categoria&&(x.catalogo||"promob")===chave.v))
+    .map(x=>({x,r:calc(x)})).filter(({r})=>r.base&&r.estComReal>=r.base*0.5);
+  const R=am.reduce((a,{r})=>a+r.real,0), E=am.reduce((a,{r})=>a+r.estComReal,0), rs=am.map(({r})=>r.real/r.estComReal);
+  const med=rs.length?rs.reduce((a,b)=>a+b,0)/rs.length:0, dp=rs.length?Math.sqrt(rs.reduce((a,b)=>a+(b-med)**2,0)/rs.length):0;
+  return {...chave,n:am.length,fator:E?R/E:1,cv:med?dp/med:0,nomes:am.map(({x})=>`${x.nome} v${x.versao||1}`)};
+}
+function renderCorr(r){const b=$("#corrBox"); if(!b) return; const fech=est.status==="fechada", c=est.correcao, rc=refClasse();
+  let h=`<hr><div class="so-int" style="font-size:13px"><b>Correção pelo histórico</b> <span class="muted">· ${esc(rc.rot)}</span><br>`;
+  if(c) h+=`Aplicada: <b>× ${num(c.fator,2)}</b> <span class="muted">(${c.n} estimativa${c.n>1?"s":""} de ${esc(c.rot)}, em ${new Date(c.em).toLocaleDateString("pt-BR")})</span>${!fech?` <button class="btn sm" id="corrTira">Tirar</button>`:""}${Math.abs(rc.fator-c.fator)>0.02&&rc.n>=3&&!fech?`<br><span class="muted">O histórico hoje indica × ${num(rc.fator,2)}.</span> <button class="btn sm" id="corrAplica">Atualizar</button>`:""}`;
+  else if(rc.n>=3){const d=(rc.fator-1)*100;
+    h+=`${rc.n} estimativas com realizado: ${Math.abs(d)<2?"bateram com o estimado":`${d>0?"estouraram":"sobraram"} em média <b class="${d>0?"diff up":"diff down"}">${d>0?"+":""}${num(d,0)}%</b>`}. Variação ${num(rc.cv*100,0)}%.<br>
+      ${Math.abs(d)>=2&&!fech?`<button class="btn sm" id="corrAplica">Aplicar × ${num(rc.fator,2)}</button> <span class="muted">vira ${hrs(r.total*rc.fator)} · ${brl(r.final*rc.fator)} (aprox.)</span>`:""}`}
+  else h+=`<span class="muted">${rc.n?`Só ${rc.n} estimativa${rc.n>1?"s":""} com realizado nesta ${rc.tipo==="categoria"?"categoria":"classe"} (mínimo 3).`:"Ainda sem estimativas com realizado nesta classe."} ${est.categoria?"":"Dê uma categoria à estimativa (ex.: Cozinhas) para comparar com projetos parecidos."}</span>`;
+  b.innerHTML=h+"</div>";
+  const ap=$("#corrAplica"); if(ap) ap.onclick=()=>{est.correcao={fator:Math.round(rc.fator*1000)/1000,n:rc.n,rot:rc.rot,em:Date.now(),amostras:rc.nomes.slice(0,20)}; persist(); renderEst()};
+  const ti=$("#corrTira"); if(ti) ti.onclick=()=>{delete est.correcao; persist(); renderEst()};
+}
+
+// Funil comercial: por família (vale a versão mais recente), proposta = estimativa fechada
+const MOTIVOS_PERDA=["Preço","Prazo","Escolheu concorrente","Projeto adiado ou cancelado","Sem resposta do cliente","Escopo não atendia","Outro"];
+function registrarPerda(){
+  if(est.perda){uiConfirm(`Perdida em ${new Date(est.perda.em).toLocaleDateString("pt-BR")} · ${est.perda.motivo}${est.perda.obs?" — "+est.perda.obs:""}. Remover o registro?`,{ok:"Remover perda",cancel:"Manter"}).then(ok=>{if(ok){delete est.perda;persist();renderEst();renderArquivo();renderFunil()}});return}
+  abrirModal("Registrar perda — "+(est.nome||"estimativa"),`<p class="muted">A proposta não virou contrato. O motivo alimenta o funil comercial (aba Calibração).</p>
+    <label>Motivo<select id="pdMot">${MOTIVOS_PERDA.map(m=>`<option>${esc(m)}</option>`).join("")}</select></label>
+    <label style="margin-top:8px">Observação (opcional)<input id="pdObs" placeholder="ex.: fechou com concorrente por 20% a menos"></label>`,
+    [{label:"Registrar perda",pri:true,fn:()=>{est.perda={motivo:$("#pdMot").value,obs:$("#pdObs").value.trim(),em:Date.now()};fecharModal();persist();renderEst();renderArquivo();renderFunil()}}]);
+}
+function renderFunil(){
+  const out=$("#funilOut"); if(!out) return;
+  const per=($("#funPer")||{}).value||"365", lim=per==="tudo"?0:Date.now()-(+per)*864e5;
+  const fam={}; todasEstimativas().forEach(e=>{const k=e.familia||e.id; (fam[k]=fam[k]||[]).push(e)});
+  const props=Object.values(fam).map(vs=>{vs.sort((a,b)=>(b.versao||1)-(a.versao||1)); const ult=vs[0], ganha=vs.find(v=>v.aprovacao), env=vs.filter(v=>v.status==="fechada"||v.aprovacao||v.perda);
+    if(!env.length) return null; const ref=ganha||ult, r=calc(ref), t0=Math.min(...env.map(v=>v.fechadaEm||v.atualizadoEm||Date.now()));
+    return {e:ref,ganha:!!ganha,perdida:!ganha&&!!ult.perda,valor:r.final,t0,dias:ganha&&ganha.aprovacao.em?Math.max(0,(ganha.aprovacao.em-t0)/864e5):null,motivo:!ganha&&ult.perda?ult.perda.motivo:null,
+      classe:ref.classe,cat:ref.categoria||"(sem categoria)",opc:opcDe(ref)&&opcDe(ref).sel?opcDe(ref).nomes[opcDe(ref).sel-1]:null,cli:(arq.clientes[ref.clienteId]||{}).nome||""}}).filter(x=>x&&x.t0>=lim);
+  if(!props.length){out.innerHTML=`<p class="muted">Nenhuma proposta no período. Uma estimativa entra no funil quando é <b>fechada</b> (proposta enviada); vira ganha ao <b>registrar a aprovação</b> e perdida ao <b>registrar a perda</b>.</p>`;return}
+  const G=props.filter(x=>x.ganha), P=props.filter(x=>x.perdida), A=props.filter(x=>!x.ganha&&!x.perdida), dec=G.length+P.length;
+  const soma=a=>a.reduce((s2,x)=>s2+x.valor,0), med=a=>a.length?a.reduce((s2,x)=>s2+x,0)/a.length:0;
+  const taxa=dec?G.length/dec:null, taxaV=dec?soma(G)/(soma(G)+soma(P)):null, ciclo=med(G.map(x=>x.dias).filter(x=>x!=null));
+  const grupo=(k,rot)=>{const m={}; props.forEach(x=>{const g=x[k]||"—"; (m[g]=m[g]||{g,G:0,P:0,A:0,v:0})[x.ganha?"G":x.perdida?"P":"A"]++; if(x.ganha) m[g].v+=x.valor});
+    const ls=Object.values(m).sort((a,b)=>(b.G+b.P+b.A)-(a.G+a.P+a.A)); if(ls.length<2&&ls[0].g==="—") return "";
+    return `<h3 style="margin:14px 0 6px">${rot}</h3><div class="tbl"><table><thead><tr><th>${rot}</th><th class="n">Propostas</th><th class="n">Ganhas</th><th class="n">Perdidas</th><th class="n">Em aberto</th><th class="n">Conversão</th><th class="n">Valor ganho</th></tr></thead><tbody>${ls.map(x=>`<tr><td>${esc(x.g)}</td><td class="n">${x.G+x.P+x.A}</td><td class="n">${x.G}</td><td class="n">${x.P}</td><td class="n">${x.A}</td><td class="n">${x.G+x.P?num(x.G/(x.G+x.P)*100,0)+"%":"—"}</td><td class="n">${brl(x.v)}</td></tr>`).join("")}</tbody></table></div>`};
+  const mot={}; P.forEach(x=>{mot[x.motivo]=(mot[x.motivo]||0)+1});
+  out.innerHTML=`<div class="kpi" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+      <div><b>${props.length}</b><span>propostas enviadas</span></div>
+      <div><b>${taxa==null?"—":num(taxa*100,0)+"%"}</b><span>conversão (${G.length} ganha${G.length===1?"":"s"} de ${dec} decidida${dec===1?"":"s"})</span></div>
+      <div><b>${taxaV==null?"—":num(taxaV*100,0)+"%"}</b><span>conversão em valor</span></div>
+      <div><b>${brl(soma(G))}</b><span>valor ganho · ticket ${G.length?brl(soma(G)/G.length):"—"}</span></div>
+      <div><b>${A.length}</b><span>em aberto · ${brl(soma(A))}</span></div>
+      <div><b>${ciclo?num(ciclo,0)+" dias":"—"}</b><span>ciclo médio até a aprovação</span></div>
+    </div>
+    ${P.length?`<h3 style="margin:14px 0 6px">Motivos de perda</h3><p>${Object.entries(mot).sort((a,b)=>b[1]-a[1]).map(([m,n])=>`<span class="pill w">${esc(m)} · ${n}</span>`).join(" ")}</p>`:""}
+    ${grupo("cat","Categoria")}${grupo("classe","Classe")}${grupo("opc","Opção escolhida")}
+    ${A.length?`<h3 style="margin:14px 0 6px">Em aberto</h3><div class="tbl"><table><tbody>${A.sort((a,b)=>a.t0-b.t0).map(x=>`<tr><td>${esc(x.cli)} · ${esc(x.e.nome)} v${x.e.versao||1}</td><td class="n">${num((Date.now()-x.t0)/864e5,0)} dias</td><td class="n">${brl(x.valor)}</td></tr>`).join("")}</tbody></table></div>`:""}`;
+}
 /* ================= MONTAGEM (banco por pontos, obras, calibração, ponte com o precificador) ================= */
 let mObraId=null;
 const MTG=()=>db.montagem;
@@ -4645,7 +4782,7 @@ function renderMtg(){
                pontos:{valorPontos:Math.round(r.valorPts*100)/100,reserva:Math.round(r.reserva*100)/100,deslocamento:r.desloc,valor:Math.round(r.fechado*100)/100}}}};
     download(JSON.stringify(pk,null,1),`montagem-${(o.nome||"obra").replace(/[\\/:*?"<>|]+/g,"-").slice(0,50)}-${hoje()}.json`,"application/json")};
 })();
-function render(){renderMtg();renderEst();renderArquivo();renderProc();renderTpl();renderCron();renderEsc();renderCal();renderBench();renderSys();renderCfg()}
+function render(){renderMtg();renderFunil();renderEst();renderArquivo();renderProc();renderTpl();renderCron();renderEsc();renderCal();renderBench();renderSys();renderCfg()}
 render();
 Sync.init();
 </script>
