@@ -384,7 +384,7 @@ No Gestor: **Dados › Pacotes do EstimaCerto**, carregue o .json ou cole o paco
 
 ## Ponte com o Gestor Diametro (volta das horas)
 
-No mesmo botão **Gestor ⇄**, seção *Trazer as horas de volta*: importe o backup do Gestor (**Dados › Exportar backup**). O EstimaCerto lê só as tarefas e os registros do projeto `ec-<estimativa>` e não guarda nada além das somas.
+No mesmo botão **Gestor ⇄**, seção *Trazer as horas de volta*: importe o arquivo do botão **⇄ Horas para o EstimaCerto** do Gestor (na tela do projeto ou em Dados), que traz só as tarefas e as horas do projeto. O backup completo do Gestor (**Dados › Exportar backup**) também é aceito. O EstimaCerto lê só as tarefas e os registros do projeto `ec-<estimativa>` e não guarda nada além das somas.
 
 - Registro em tarefa de um passo → coluna **Real** desse passo.
 - Registro na tarefa de "Passos curtos" → dividido entre os passos pelo estimado.
