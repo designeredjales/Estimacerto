@@ -423,3 +423,7 @@ Aba **Montagem**, separada das estimativas de produto, mas no mesmo banco (sincr
 - **Capacidade:** a carga semanal separa o comprometido (aprovadas), as propostas em aberto pesadas pela conversão do funil e a simulação da estimativa aberta, e exclui perdidas e arquivadas. O Resultado mostra o trabalho em fila e o primeiro início sem sobrecarga, com a entrega correspondente e um botão para usar essa data.
 - **IA com histórico:** a revisão da estimativa recebe o real ÷ estimado dos processos usados, a classe de referência, o paramétrico, a conversão, a capacidade e os riscos registrados. Novo botão “Sugerir riscos”: riscos específicos da estimativa com probabilidade, impacto e resposta, para adicionar ao registro.
 - Correção: o cronograma passou a respeitar as três opções da própria estimativa.
+
+## Montagem: revisão de pesos (v2)
+
+Critério: 1 ponto = 30 min de um montador, ciclo completo do item (desembalar, posicionar, nivelar, fixar, unir e regular), sem deslocamento e espera. Pesos revisados: inferior 3, aéreo 2,5, torre 4, roupeiro 5, painel 2, bancada 2, porta de correr 2, recorte 0,75, tomada 0,75, adaptação 3, especial 4, LED 1,5, eletro/cuba 1,5, regulagem final 3 por ambiente, descarga e limpeza 2 por ambiente, e o evento novo MTG-E09 gaveta ou basculante 0,5. Na migração, só mudam os itens que ainda estavam no peso antigo: o que já foi ajustado à mão fica como está.

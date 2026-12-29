@@ -720,29 +720,39 @@ const MED_PADRAO=[
 const MONTAGEM_PADRAO={
   cfg:{minPonto:30,valorPonto:40,custoHora:35,hDia:8,montadores:2,desloc:0,risco:10,comissao:8},
   itens:[
-    {cod:"MTG-M01",tipo:"modulo",nome:"Módulo inferior / balcão",un:"módulo",pts:2},
-    {cod:"MTG-M02",tipo:"modulo",nome:"Módulo aéreo",un:"módulo",pts:2},
-    {cod:"MTG-M03",tipo:"modulo",nome:"Torre / coluna (forno, despenseiro)",un:"módulo",pts:3},
-    {cod:"MTG-M04",tipo:"modulo",nome:"Armário / roupeiro (por corpo)",un:"corpo",pts:4},
+    {cod:"MTG-M01",tipo:"modulo",nome:"Módulo inferior / balcão",un:"módulo",pts:3},
+    {cod:"MTG-M02",tipo:"modulo",nome:"Módulo aéreo",un:"módulo",pts:2.5},
+    {cod:"MTG-M03",tipo:"modulo",nome:"Torre / coluna (forno, despenseiro)",un:"módulo",pts:4},
+    {cod:"MTG-M04",tipo:"modulo",nome:"Armário / roupeiro (por corpo)",un:"corpo",pts:5},
     {cod:"MTG-M05",tipo:"modulo",nome:"Nicho, gaveteiro ou módulo avulso pequeno",un:"módulo",pts:1},
-    {cod:"MTG-M06",tipo:"modulo",nome:"Painel, ripado ou cabeceira (por peça)",un:"peça",pts:1.5},
-    {cod:"MTG-M07",tipo:"modulo",nome:"Bancada / tampo",un:"peça",pts:1.5},
-    {cod:"MTG-M08",tipo:"modulo",nome:"Porta de correr (por folha)",un:"folha",pts:1.5},
-    {cod:"MTG-E01",tipo:"evento",nome:"Recorte em obra (tomada, tubo, rodapé)",un:"recorte",pts:0.5},
-    {cod:"MTG-E02",tipo:"evento",nome:"Passagem de ponto de tomada / elétrica",un:"ponto",pts:0.5},
-    {cod:"MTG-E03",tipo:"evento",nome:"Adaptação de módulo em obra",un:"adaptação",pts:2},
-    {cod:"MTG-E04",tipo:"evento",nome:"Módulo especial (fora de esquadro, curvo, sob medida na obra)",un:"módulo",pts:3},
-    {cod:"MTG-E05",tipo:"evento",nome:"Iluminação LED (por perfil ou ponto)",un:"ponto",pts:1},
-    {cod:"MTG-E06",tipo:"evento",nome:"Instalação de eletro, cuba ou cooktop",un:"item",pts:1},
-    {cod:"MTG-E07",tipo:"evento",nome:"Regulagem final e acabamento",un:"ambiente",pts:1},
-    {cod:"MTG-E08",tipo:"evento",nome:"Descarga, proteção e limpeza",un:"ambiente",pts:1}],
+    {cod:"MTG-M06",tipo:"modulo",nome:"Painel, ripado ou cabeceira (por peça)",un:"peça",pts:2},
+    {cod:"MTG-M07",tipo:"modulo",nome:"Bancada / tampo",un:"peça",pts:2},
+    {cod:"MTG-M08",tipo:"modulo",nome:"Porta de correr (por folha)",un:"folha",pts:2},
+    {cod:"MTG-E01",tipo:"evento",nome:"Recorte em obra (tomada, tubo, rodapé)",un:"recorte",pts:0.75},
+    {cod:"MTG-E02",tipo:"evento",nome:"Passagem de ponto de tomada / elétrica",un:"ponto",pts:0.75},
+    {cod:"MTG-E03",tipo:"evento",nome:"Adaptação de módulo em obra",un:"adaptação",pts:3},
+    {cod:"MTG-E04",tipo:"evento",nome:"Módulo especial (fora de esquadro, curvo, sob medida na obra)",un:"módulo",pts:4},
+    {cod:"MTG-E05",tipo:"evento",nome:"Iluminação LED (por perfil ou ponto)",un:"ponto",pts:1.5},
+    {cod:"MTG-E06",tipo:"evento",nome:"Instalação de eletro, cuba ou cooktop",un:"item",pts:1.5},
+    {cod:"MTG-E07",tipo:"evento",nome:"Regulagem final e acabamento",un:"ambiente",pts:3},
+    {cod:"MTG-E08",tipo:"evento",nome:"Descarga, proteção e limpeza",un:"ambiente",pts:2},
+    {cod:"MTG-E09",tipo:"evento",nome:"Gaveta ou basculante (corrediça, amortecedor, regulagem)",un:"gaveta",pts:0.5}],
   fatores:[
     {id:"pe",nome:"Pé-direito acima de 2,70 m",mult:1.1},
     {id:"parede",nome:"Parede irregular / fora de prumo",mult:1.15},
     {id:"escada",nome:"Andar sem elevador",mult:1.1},
     {id:"obra",nome:"Obra com outros serviços em andamento",mult:1.1},
     {id:"complexo",nome:"Projeto de alta complexidade",mult:1.2}],
-  obras:[]};
+  obras:[],pesosV:2};
+// Revisão de pesos v2 (1 ponto = 30 min de montador, ciclo completo do item): atualiza só os itens que ainda estão no peso antigo
+const MTG_PESOS_V1={"MTG-M01": 2, "MTG-M02": 2, "MTG-M03": 3, "MTG-M04": 4, "MTG-M06": 1.5, "MTG-M07": 1.5, "MTG-M08": 1.5, "MTG-E01": 0.5, "MTG-E02": 0.5, "MTG-E03": 2, "MTG-E04": 3, "MTG-E05": 1, "MTG-E06": 1, "MTG-E07": 1, "MTG-E08": 1};
+function migrarPesosMontagem(m){
+  if(!m||(m.pesosV||1)>=2) return false;
+  const novos=Object.fromEntries(MONTAGEM_PADRAO.itens.map(i=>[i.cod,i])); let n=0;
+  m.itens.forEach(i=>{if(MTG_PESOS_V1[i.cod]!=null&&+i.pts===MTG_PESOS_V1[i.cod]&&novos[i.cod]){i.pts=novos[i.cod].pts;n++}});
+  if(!m.itens.some(i=>i.cod==="MTG-E09")) m.itens.push(JSON.parse(JSON.stringify(novos["MTG-E09"])));
+  m.pesosV=2; m.pesosMigrados=n; return true;
+}
 function completarDb(){
   const c=db.cfg;
   if(!Array.isArray(c.perfis)||!c.perfis.length) c.perfis=[{id:"pad",nome:"Padrão",custo:45,preco:+c.valor||120}];
@@ -764,6 +774,7 @@ function completarDb(){
   db.modelos.forEach(m=>{if(!m.catalogo) m.catalogo="promob"});
   if(!Array.isArray(db.catSemeados)) db.catSemeados=["promob"];
   if(!db.montagem||!Array.isArray(db.montagem.itens)) db.montagem=JSON.parse(JSON.stringify(MONTAGEM_PADRAO));
+  migrarPesosMontagem(db.montagem);
   db.montagem.cfg=Object.assign({},MONTAGEM_PADRAO.cfg,db.montagem.cfg||{});
   if(!Array.isArray(db.montagem.fatores)) db.montagem.fatores=JSON.parse(JSON.stringify(MONTAGEM_PADRAO.fatores));
   if(!Array.isArray(db.montagem.obras)) db.montagem.obras=[];
@@ -866,7 +877,7 @@ const Sync={db:null,timers:{},last:{},chain:{},primeira:true,
     try{
       const b=await d.doc("config/banco").get();
       if(b.exists){const r=b.data(); this.last["config/banco"]=JSON.stringify(r);
-        if((r._ts||0)>(db._ts||0)){db=Object.assign(seedDb(),clone(r.banco));completarDb();dbJson=semTs(db);save(K_DB,db);render()}
+        if((r._ts||0)>(db._ts||0)){const v=(r.banco.montagem||{}).pesosV||1;db=Object.assign(seedDb(),clone(r.banco));completarDb();dbJson=v<2&&db.montagem.pesosV>=2?"":semTs(db);save(K_DB,db);render();if(!dbJson) persist()}
         else if((db._ts||0)>(r._ts||0)) this.banco();
       }else this.banco();
     }catch(e){}
