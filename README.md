@@ -370,3 +370,14 @@ prazo (dias)    = total ÷ (horas produtivas/dia × pessoas)
 - Reimportar substitui o realizado dos passos que vierem no arquivo.
 
 **Calibração.** Novos indicadores: **viés** (real × estimado), **erro médio absoluto** (meta < 15%) e **aditivos ÷ contrato**. Nova tabela **Por estimativa**: estimado × real, desvio, margem planejada × margem real e aditivos aprovados.
+
+## Ponte com o Gestor Diametro (ida)
+
+O botão **Enviar ao Gestor** gera um pacote de execução no formato da entrada de pacotes do Gestor:
+
+- **Estimativa → projeto** (código EC, cliente pelo nome, início e entrega do cronograma).
+- **Demanda → fase**, com as datas da demanda no cronograma.
+- **Passo → tarefa**, com as horas estimadas (com reserva), o prazo da fase do passo, o responsável e o "como executar" do banco nas notas. Opcional: agrupar os passos de menos de 30 min numa tarefa por demanda.
+- **Aditivo aprovado → fase própria.** Os IDs são fixos (`ec-<estimativa>-<demanda>-<passo>`): reenviar só acrescenta o que é novo.
+
+No Gestor: **Dados › Pacotes do EstimaCerto**, carregue o .json ou cole o pacote. Ele aparece no topo para revisar e só grava em **Aplicar**. Cada tarefa leva `estimaCerto:{est,dem,linhas}` para a volta (horas registradas no Gestor → coluna Real).

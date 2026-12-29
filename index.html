@@ -287,6 +287,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
           <button class="btn" id="btnToggl">Toggl</button>
           <button class="btn" id="btnZoho">Orçamento Zoho Invoice</button>
           <button class="btn" id="btnZProj">Zoho Projects</button>
+          <button class="btn" id="btnGestor" title="Gera o pacote de execução para a entrada de pacotes do Gestor Diametro">Enviar ao Gestor</button>
           <button class="btn" id="btnProposta">Proposta premium</button>
           <button class="btn" id="btnIA">Assistente IA</button>
         </div>
@@ -2072,7 +2073,7 @@ function novaVersao(id){
   if(id===est.id) persist();
   const fam=src.familia||src.id, v=Math.max(...Object.values(arq.estimativas).filter(e=>(e.familia||e.id)===fam).map(e=>e.versao||1))+1;
   const t=Date.now(), nid=uid();
-  arq.estimativas[nid]={...clone(src),curvaFix:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
+  arq.estimativas[nid]={...clone(src),curvaFix:undefined,gestorEnvio:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
   Sync.est(nid); save(K_ARQ,arq); abrirEstimativa(nid);
 }
 $("#arqCli").onchange=e=>{arqCliSel=e.target.value;renderArquivo()};
@@ -3907,6 +3908,57 @@ $("#btnZProj").onclick=async()=>{
       }catch(e){prog.innerHTML=`<div class="msg err">${esc(zpErro(e))} ${feitas?`(${feitas} tarefas já criadas.)`:""}</div>`;$("#zpGo").disabled=false}
     };
   }catch(e){const x=$("#zpSt"); if(x){x.className="msg err";x.textContent=zpErro(e)}}
+};
+
+/* ================= PONTE COM O GESTOR DIAMETRO ================= */
+// Pacote no formato da entrada de pacotes do Gestor: {id,titulo,descricao,criadoEm,origem,itens:[{col,item,mesclar,rotulo}]}.
+// Estimativa = projeto, demanda = fase, passo = tarefa. Os IDs são fixos (ec-<estimativa>-<demanda>-<passo>):
+// reenviar depois de um aditivo aprovado só acrescenta a fase e as tarefas novas; nada é duplicado.
+function pacoteGestor(agrupar){
+  const cr=cronograma(), hd=cr.hd, dFimH=h=>diaUtil(cr.ini,Math.max(0,Math.ceil(h/hd-1e-9)-1));
+  const cli=(arq.clientes[est.clienteId]||{}).nome||"", pid="ec-"+est.id;
+  const nomeProj=`${cli?cli+" · ":""}${est.nome||"Estimativa"}${(est.versao||1)>1?" v"+est.versao:""}`.slice(0,200);
+  const porDem=Object.fromEntries(cr.itens.map(it=>[it.id,it]));
+  const dems=est.demandas.filter(d=>contaExec(d)&&d.linhas.length);
+  const fasesG=[], tarefas=[]; let hTot=0;
+  dems.forEach(d=>{
+    const it=porDem[demKey(d)], fid=`${pid}-${demKey(d)}`, f=fatorDem(d), resp=respDe(perfilDe(d));
+    fasesG.push({id:fid,nome:d.nome.slice(0,120),inicio:it?it.dataIni:cr.ini,fim:it?it.dataFim:(cr.entrega||cr.ini)});
+    const venc=l=>{if(!it) return cr.entrega||""; const sg=it.segs.find(s=>s.fase===lineFase(l)); return dFimH(sg?sg.fim:it.fim)};
+    const linhas=d.linhas.map((l,i)=>{const p=proc(l.cod);return {i,l,p,h:lineMin(l)*f/60}});
+    const curtas=agrupar?linhas.filter(x=>x.h<0.5):[], soltas=agrupar?linhas.filter(x=>x.h>=0.5):linhas;
+    const nomeL=x=>`${x.l.cod?x.l.cod+" · ":""}${x.p?x.p.nome:(x.l.desc||"Passo")}${x.l.det?" — "+x.l.det:""}${+x.l.qtd>1?` (${num(x.l.qtd,0)} ${x.p?x.p.un:"unid."})`:""}`;
+    const notaL=x=>`Estimado: ${num(x.h)} h (${num(x.l.qtd,0)} × ${num(x.l.min)} min + reserva).${x.p&&x.p.desc?"\nComo executar: "+x.p.desc:""}`;
+    const base={status:"aberta",triade:"importante",prioridade:"media",gatilho:"",criadaEm:hoje(),projetoId:pid,clienteId:"",clienteNome:cli,faseId:fid,frenteId:"",lista:"",origem:"EstimaCerto"};
+    const cab=`${d.aditivo?`Aditivo nº ${d.aditivo.n}. `:""}${resp?`Responsável: ${resp}. `:""}`;
+    soltas.forEach(x=>{hTot+=x.h;tarefas.push({col:"tarefas",item:{...base,id:`${fid}-${x.i}`,titulo:nomeL(x).slice(0,200),vencimento:venc(x.l),estimativaH:Math.round(x.h*100)/100,
+      notas:cab+notaL(x),estimaCerto:{est:est.id,dem:demKey(d),linhas:[x.i]}}})});
+    if(curtas.length){const h=curtas.reduce((s,x)=>s+x.h,0);hTot+=h;
+      tarefas.push({col:"tarefas",item:{...base,id:`${fid}-curtos`,titulo:`Passos curtos · ${d.nome}`.slice(0,200),vencimento:curtas.map(x=>venc(x.l)).sort().pop()||"",estimativaH:Math.round(h*100)/100,
+        notas:cab+"Passos de menos de 30 min agrupados:\n"+curtas.map(x=>`• ${nomeL(x)}: ${num(x.h)} h`).join("\n"),estimaCerto:{est:est.id,dem:demKey(d),linhas:curtas.map(x=>x.i)}}})}
+  });
+  const projeto={col:"projetos",mesclar:"criar",rotulo:`Projeto ${nomeProj} (${fasesG.length} fases)`,item:{id:pid,codigo:"EC",nome:nomeProj,clienteId:"",clienteNome:cli,frenteId:"",
+    inicio:cr.ini,fim:cr.entrega||"",status:"ativo",origem:"EstimaCerto",notas:`Gerado pelo EstimaCerto: ${num(hTot)} h estimadas em ${tarefas.length} tarefas.`,fases:fasesG,estimaCerto:{est:est.id,versao:est.versao||1}}};
+  return {id:`${pid}-${Date.now()}`,titulo:`EstimaCerto · ${nomeProj}`,descricao:`${fasesG.length} demanda(s) viram fases e ${tarefas.length} tarefa(s) com horas, prazo do cronograma e responsável. Entrega prevista ${fmtD(cr.entrega)}.`,
+    criadoEm:new Date().toISOString(),origem:"EstimaCerto",versaoPacote:1,itens:[projeto,...tarefas],resumo:{fases:fasesG.length,tarefas:tarefas.length,horas:hTot}};
+}
+$("#btnGestor").onclick=()=>{
+  if(!est.demandas.some(d=>contaExec(d)&&d.linhas.length)) return uiAlert("Sem demandas contabilizadas para enviar ao Gestor.");
+  const marcar=pk=>{est.gestorEnvio={em:Date.now(),tarefas:pk.resumo.tarefas};persist()};
+  let pk=null;
+  const atualizar=()=>{pk=pacoteGestor($("#gpAgr").checked);$("#gpJson").value=JSON.stringify(pk);
+    $("#gpRes").innerHTML=`Vai criar no Gestor: <b>1 projeto</b> (${fmtD(pk.itens[0].item.inicio)} → ${fmtD(pk.itens[0].item.fim)}), <b>${pk.resumo.fases} fases</b> (uma por demanda) e <b>${pk.resumo.tarefas} tarefas</b>, somando ${num(pk.resumo.horas)} h.`};
+  abrirModal("Enviar ao Gestor Diametro",`
+    ${est.status!=="fechada"?'<div class="msg err">A estimativa ainda não está fechada. Dá para enviar, mas o recomendado é fechar antes, para o escopo e a curva ficarem travados.</div>':""}
+    ${est.gestorEnvio?`<div class="msg">Já enviado em ${new Date(est.gestorEnvio.em).toLocaleString("pt-BR")}. Reenviar não duplica: o Gestor só acrescenta as fases e tarefas novas, como as de um aditivo aprovado.</div>`:""}
+    <p class="muted">Estimativa vira projeto, cada demanda vira fase e cada passo vira tarefa, com as horas estimadas, o prazo do cronograma, o responsável e o “como executar” do banco. Aditivos aprovados entram como fases próprias.</p>
+    <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="gpAgr" style="width:auto"> Agrupar os passos de menos de 30 min numa tarefa por demanda</label>
+    <p id="gpRes"></p>
+    <p class="muted">No Gestor: <b>Dados › Pacotes do EstimaCerto</b>, carregue o arquivo ou cole o pacote. Ele aparece no topo para revisar e só grava quando você clica em Aplicar.</p>
+    <textarea id="gpJson" readonly style="position:absolute;left:-9999px;height:1px"></textarea>`,
+    [{label:"Baixar pacote (.json)",pri:true,fn:async()=>{await download(JSON.stringify(pk,null,1),`Gestor - ${pk.titulo}.json`,"application/json");marcar(pk)}},
+     {label:"Copiar pacote",fn:async()=>{await copiar("gpJson");marcar(pk);uiAlert("Pacote copiado. No Gestor, cole em Dados › Pacotes do EstimaCerto.")}}]);
+  $("#gpAgr").onchange=atualizar; atualizar();
 };
 
 /* ================= ASSISTENTE IA ================= */
