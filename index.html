@@ -260,6 +260,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
           <button class="btn" id="arqCliNovo">+ Cliente</button>
           <button class="btn" id="arqCliRen">Renomear cliente</button>
           <button class="btn pri" id="arqNova">+ Nova estimativa</button>
+          <button class="btn" id="arqRapida" title="Ordem de grandeza pelo histórico, antes do briefing detalhado">Estimativa rápida</button>
           <select id="arqTpl" style="width:auto;max-width:240px"></select>
           <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="arqArq"> mostrar arquivadas</label>
         </div>
@@ -318,6 +319,8 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
         <div id="adtBox"></div>
         <div id="opcBox"></div>
         <div id="corrBox"></div>
+        <div id="paramBox"></div>
+        <div id="capBox"></div>
         <div id="riscoBox"></div>
         <hr>
         <h3 style="margin-bottom:6px">Condições comerciais</h3>
@@ -429,7 +432,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   </div>
   <div class="card">
     <h2>Carga da equipe por semana</h2>
-    <p class="muted">Soma as estimativas <b>fechadas</b> (demandas não concluídas), cada uma a partir do seu início previsto, mais a estimativa aberta. Barra acima da capacidade = sobrecarga: renegocie prazo, reforce a equipe ou mude o início.</p>
+    <p class="muted"><b>Comprometido</b> (cor cheia) = estimativas aprovadas, demandas não concluídas. <b>Propostas</b> (cor clara) = fechadas e ainda sem resposta, pesadas pela taxa de conversão do funil. <b>Simulação</b> (tracejado) = a estimativa aberta. Cada uma a partir do seu início previsto. Barra acima da capacidade = sobrecarga: renegocie prazo, reforce a equipe ou mude o início.</p>
     <div id="cargaOut"></div>
   </div>
 </section>
@@ -1396,7 +1399,7 @@ function renderEstCorpo(){
   const crr=cronograma(); $("#kDias").textContent=crr.entrega?fmtD(crr.entrega):"—";
   $("#kDias").title=`${crr.dias} dias úteis a partir de ${fmtD(crr.ini)}`; $("#kDias").classList.toggle("diff",!!(est.prazo&&crr.entrega>est.prazo)); $("#kDias").classList.toggle("up",!!(est.prazo&&crr.entrega>est.prazo));
   $("#kValor").textContent=brl(r.final); $("#kValor").title=r.desc?`Estimado ${brl(r.valor)} − ${r.fech.descRot} ${brl(r.desc)}`:"";
-  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max); renderRisco(r); renderOpcBox(); renderCorr(r);
+  $("#rMin").textContent=hrs(r.min); $("#rMax").textContent=hrs(r.max); renderRisco(r); renderOpcBox(); renderCorr(r); renderParamBox(r); renderCapBox(r);
   const alvo=+c.margemAlvo||0, abaixo=r.valor&&r.margemPct<alvo;
   const fxTxt=r.faixas.map(a=>{const x=a.fx;return `<p class="muted fxap"><b>${esc(a.perfil)}</b>${a.dem?` · ${esc(a.dem)}`:""}: ${num(x.H)} h (${BASE_FX[a.base]}) → faixa ${x.k+1}/${x.n} (${x.de?"acima de "+num(x.de):"até"}${x.ate<Infinity?(x.de?" até ":" ")+num(x.ate)+" h":" h"}) · <b>${brl(x.taxa)}/h</b>${x.modo==="escalonada"?" efetivo (escalonado)":""}${x.protegido?` · degrau protegido: total mínimo ${brl(x.protegido)}`:""}${x.prox?` · faltam ${num(x.prox.em-x.H)} h para ${brl(x.prox.preco)}/h`:""}</p>`}).join("");
   $("#margemBox").innerHTML=r.valor?fxTxt+(r.desc?`<p class="muted fxap">Valor estimado ${brl(r.valor)} · ${esc(r.fech.descRot)} ${r.fech.descTipo==="pct"?num(r.fech.pct)+"%":""} −${brl(r.desc)} → <b>${brl(r.final)}</b>. A margem abaixo já considera o desconto.</p>`:"")+`<div class="mgrid">
@@ -3363,7 +3366,7 @@ function cronograma(e=est,eqForc){
   const c=db.cfg, hd=Math.max(1,+c.hdia||6), eq=Math.max(1,eqForc||+c.equipe||1), ini=proxUtil(inicioDe(e));
   const pessoas=Array(eq).fill(0), itens=[], ordemF=fases(), hDe=dt=>uteisEntre(ini,proxUtil(dt))*hd;
   ordemCron(e).forEach(({d,di})=>{
-    if(!contaExec(d)||!d.linhas.length) return;
+    if(!contaExec(d,e)||!d.linhas.length) return;
     const f=fatorDem(d), porF={}, ag=d.agenda||{}, pular=ag.pular||[], hx=ag.horas||{}, gap=ag.espera||{};
     d.linhas.forEach(l=>{const fa=lineFase(l);porF[fa]=(porF[fa]||0)+lineMin(l)/60*f});
     Object.keys(hx).forEach(fa=>{if(porF[fa]!==undefined&&hx[fa]!==""&&hx[fa]!=null) porF[fa]=Math.max(0,+hx[fa]||0)});
@@ -3461,29 +3464,128 @@ function editarAgenda(di){
       persist();fecharModal();renderCron();}},
      {label:"Automático",fn:()=>{delete d.agenda;persist();fecharModal();renderCron()}}]);
 }
+// Capacidade: carga semanal comprometida (aprovadas) + propostas em aberto pesadas pela conversão + simulação da aberta
+const segundaDe=x=>{const d=dIso(x);const w=(d.getDay()+6)%7;d.setDate(d.getDate()-w);return iso(d)};
+function somaCarga(e,peso,campo,semanas,rot){
+  const hd=Math.max(1,+db.cfg.hdia||6), ef={...e,demandas:(e.demandas||[]).map(d=>d.andamento==="concluida"?{...d,ignorada:true}:d)}, cr=cronograma(ef);
+  cr.itens.forEach(it=>it.segs.forEach(sg=>{
+    const dens=sg.h/Math.max(sg.fim-sg.ini,1e-6);
+    for(let h=Math.floor(sg.ini/hd)*hd;h<sg.fim;h+=hd){
+      const a=Math.max(h,sg.ini), b=Math.min(h+hd,sg.fim); if(b<=a) continue;
+      const sm=segundaDe(diaUtil(cr.ini,Math.floor(h/hd+1e-9)));
+      const o=semanas[sm]||(semanas[sm]={com:0,pip:0,sim:0,ests:new Set()}); o[campo]+=(b-a)*dens*peso; if(rot) o.ests.add(rot);
+    }
+  }));
+  return cr;
+}
+function taxaConversao(){
+  const fam={}; todasEstimativas().forEach(e=>{const k=e.familia||e.id;(fam[k]=fam[k]||[]).push(e)});
+  let G=0,P=0; Object.values(fam).forEach(vs=>{if(vs.some(v=>v.aprovacao)) G++; else {vs.sort((a,b)=>(b.versao||1)-(a.versao||1)); if(vs[0].perda) P++}});
+  return G+P>=3?{t:G/(G+P),n:G+P,medida:true}:{t:0.5,n:G+P,medida:false};
+}
+let cargaCache={k:null,v:null};
+function cargaBase(){   // sem a família da estimativa aberta
+  const lista=todasEstimativas().filter(e=>(e.familia||e.id)!==(est.familia||est.id)&&!e.arquivada);
+  const k=lista.map(e=>e.id+":"+(e.atualizadoEm||0)).join("|")+"|"+db.cfg.hdia+"|"+db.cfg.equipe+"|"+(db.cfg.updatedAt||"");
+  if(cargaCache.k===k) return cargaCache.v;
+  const tx=taxaConversao(), semanas={}, fam={}; let hCom=0,hPip=0;
+  lista.forEach(e=>{const f=e.familia||e.id;(fam[f]=fam[f]||[]).push(e)});
+  Object.values(fam).forEach(vs=>{vs.sort((a,b)=>(b.versao||1)-(a.versao||1));
+    const ap=vs.find(v=>v.aprovacao);
+    if(ap){const cr=somaCarga(ap,1,"com",semanas,ap.nome+" v"+(ap.versao||1)); hCom+=cr.itens.reduce((a,i)=>a+i.segs.reduce((b,sg)=>b+sg.h,0),0); return}
+    const ult=vs[0]; if(ult.status==="fechada"&&!ult.perda){const cr=somaCarga(ult,tx.t,"pip",semanas,ult.nome+" v"+(ult.versao||1)+" (proposta)"); hPip+=cr.itens.reduce((a,i)=>a+i.segs.reduce((b,sg)=>b+sg.h,0),0)*tx.t}
+  });
+  cargaCache={k,v:{semanas,tx,hCom,hPip}}; return cargaCache.v;
+}
+const capSemana=()=>Math.max(1,+db.cfg.hdia||6)*Math.max(1,+db.cfg.equipe||1)*5;
+function inicioSemSobrecarga(e=est){
+  const base=cargaBase(), cap=capSemana(), ini0=proxUtil(iso(new Date(Date.now()+864e5)));
+  for(let k=0;k<=130;k+=5){
+    const cand=diaUtil(ini0,k), sim={}; const cr=somaCarga({...e,inicio:cand},1,"sim",sim);
+    if(!cr.itens.length) return null;
+    const ok=Object.keys(sim).every(w=>{const b=base.semanas[w]; return (b?b.com+b.pip:0)+sim[w].sim<=cap*1.001});
+    if(ok) return {inicio:cand,entrega:cr.entrega,semanas:k/5};
+  }
+  return {inicio:null};
+}
 function renderCarga(){
   const box=$("#cargaOut"); if(!box) return;
-  const c=db.cfg, hd=Math.max(1,+c.hdia||6), cap=hd*Math.max(1,+c.equipe||1)*5, semanas={};
-  const segunda=s=>{const d=dIso(s);const w=(d.getDay()+6)%7;d.setDate(d.getDate()-w);return iso(d)};
-  const lista=todasEstimativas().filter(e=>e.status==="fechada"||e.id===est.id);
-  lista.forEach(e=>{
-    const ef={...e,demandas:(e.demandas||[]).map(d=>d.andamento==="concluida"?{...d,ignorada:true}:d)}, cr=cronograma(ef);
-    cr.itens.forEach(it=>it.segs.forEach(sg=>{
-      const dens=sg.h/Math.max(sg.fim-sg.ini,1e-6);
-      for(let h=Math.floor(sg.ini/hd)*hd;h<sg.fim;h+=hd){
-        const a=Math.max(h,sg.ini), b=Math.min(h+hd,sg.fim); if(b<=a) continue;
-        const sm=segunda(diaUtil(cr.ini,Math.floor(h/hd+1e-9)));
-        const o=semanas[sm]||(semanas[sm]={h:0,ests:new Set()}); o.h+=(b-a)*dens; o.ests.add(e.nome+" v"+(e.versao||1)+(e.id===est.id&&e.status!=="fechada"?" (simulação)":""));
-      }
-    }));
-  });
-  const ks=Object.keys(semanas).sort().slice(0,16);
+  const c=db.cfg, hd=Math.max(1,+c.hdia||6), cap=capSemana(), base=cargaBase(), semanas={};
+  Object.entries(base.semanas).forEach(([k,o])=>semanas[k]={...o,ests:new Set(o.ests)});
+  if(est.aprovacao) somaCarga(est,1,"com",semanas,est.nome+" v"+(est.versao||1));
+  else if(!est.perda) somaCarga(est,1,"sim",semanas,est.nome+" v"+(est.versao||1)+(est.status==="fechada"?" (proposta aberta, 100%)":" (simulação)"));
+  const ks=Object.keys(semanas).filter(k=>k>=segundaDe(hoje())).sort().slice(0,16);
   if(!ks.length){box.innerHTML='<p class="empty">Sem carga planejada.</p>';return}
-  const mx=Math.max(cap,...ks.map(k=>semanas[k].h));
-  box.innerHTML=`<p class="muted">Capacidade: ${num(cap)} h/semana (${c.equipe} pessoa${c.equipe>1?"s":""} × ${hd} h × 5 dias).</p>`+ks.map(k=>{const o=semanas[k],sob=o.h>cap+0.01;
-    return `<div class="bar carga"><span>sem. ${fmtD(k).slice(0,5)}</span><i style="width:${o.h/mx*100}%;${sob?"background:var(--warn)":""}" title="${esc([...o.ests].join(" · "))}"></i><span class="n" style="text-align:right;${sob?"color:var(--warn);font-weight:600":""}">${num(o.h)} h${sob?" ⚠":""}</span></div>`}).join("")
-    +`<div class="capline muted">linha de capacidade: ${num(cap)} h</div>`;
+  const tot=o=>o.com+o.pip+o.sim, mx=Math.max(cap,...ks.map(k=>tot(semanas[k])));
+  box.innerHTML=`<p class="muted">Capacidade: ${num(cap)} h/semana (${c.equipe} pessoa${c.equipe>1?"s":""} × ${hd} h × 5 dias). Propostas pesadas a ${num(base.tx.t*100,0)}% ${base.tx.medida?`(conversão medida em ${base.tx.n} decididas)`:"(padrão, até haver 3 propostas decididas no funil)"}.</p>`+ks.map(k=>{const o=semanas[k],t=tot(o),sob=t>cap+0.01,a=t?o.com/t*100:0,b=t?(o.com+o.pip)/t*100:0;
+    return `<div class="bar carga"><span>sem. ${fmtD(k).slice(0,5)}</span><i style="width:${t/mx*100}%;background:linear-gradient(to right,${sob?"var(--warn)":"var(--bar)"} 0 ${a}%,color-mix(in srgb,${sob?"var(--warn)":"var(--bar)"} 45%,transparent) ${a}% ${b}%,transparent ${b}%);${o.sim?`outline:1.5px dashed ${sob?"var(--warn)":"var(--bar)"};outline-offset:-1.5px`:""}" title="${esc([...o.ests].join(" · "))}"></i><span class="n" style="text-align:right;${sob?"color:var(--warn);font-weight:700":""}">${num(t)} h</span></div>`}).join("")
+    +`<div class="capline muted">linha de capacidade: ${num(cap)} h · comprometido em fila: ${hrs(base.hCom*60)} · propostas ponderadas: ${hrs(base.hPip*60)}</div>`;
 }
+function renderCapBox(r){const b=$("#capBox"); if(!b) return;
+  if(!r.base||est.aprovacao||est.perda){b.innerHTML="";return}
+  const base=cargaBase(), cap=capSemana(), fila=(base.hCom+base.hPip)/cap, x=inicioSemSobrecarga(), cr=cronograma(), fech=est.status==="fechada";
+  let h=`<hr><div class="so-int" style="font-size:13px"><b>Capacidade</b> <span class="muted">· trabalho em fila ≈ ${num(fila,1)} semana${Math.round(fila*10)===10?"":"s"} (${hrs(base.hCom*60)} comprometidas${base.hPip?` + ${hrs(base.hPip*60)} de propostas ponderadas`:""})</span><br>`;
+  if(!x) h+=`<span class="muted">Sem demandas para simular.</span>`;
+  else if(!x.inicio) h+=`<span class="diff up">Não cabe nos próximos 6 meses sem sobrecarga.</span> <span class="muted">Reforce a equipe em Parâmetros ou divida a entrega.</span>`;
+  else{const atual=proxUtil(inicioDe(est)), cedo=atual<x.inicio;
+    h+=`Início sem sobrecarga: <b>${fmtD(x.inicio)}</b> → entrega <b>${fmtD(x.entrega)}</b>${x.semanas?` <span class="muted">(${x.semanas} semana${x.semanas>1?"s":""} de espera)</span>`:""}.`;
+    h+=cedo?`<br><span class="diff up">O início previsto (${fmtD(atual)}, entrega ${fmtD(cr.entrega)}) sobrecarrega a equipe.</span>${fech?"":` <button class="btn sm" id="capUsar">Usar ${fmtD(x.inicio).slice(0,5)}</button>`}`:` <span class="muted">O início previsto (${fmtD(atual)}) já cabe.</span>`;
+    if(est.prazo&&x.entrega>est.prazo) h+=`<br><span class="diff up">Prazo do cliente (${fmtD(est.prazo)}) não fecha com a fila atual.</span>`;}
+  b.innerHTML=h+"</div>";
+  const u=$("#capUsar"); if(u) u.onclick=()=>{est.inicio=x.inicio; persist(); renderEst(); renderCron()};
+}
+
+// Paramétrico: horas ~ a·demandas + b·unidades, ajustado no histórico (realizado projetado quando há ≥50% de cobertura)
+function amostraParam(e){
+  const n=(e.demandas||[]).filter(d=>contaDem(d,e)&&d.linhas.length), r=calc(e);
+  const u=n.reduce((a,d)=>a+d.linhas.reduce((b,l)=>b+(+l.qtd||0),0),0);
+  const real=r.base&&r.estComReal>=r.base*0.5, y=real?r.total*(r.real/r.estComReal):r.total;
+  return {e,x1:n.length,x2:u,y:y/60,real,vh:r.total?r.final/(r.total/60):0};
+}
+function modeloParam(categoria,excluirFam){
+  let am=todasEstimativas().filter(e=>(e.familia||e.id)!==excluirFam&&!e.arquivada&&(e.status==="fechada"||e.aprovacao)).map(amostraParam).filter(a=>a.y>0&&a.x1>0);
+  let rot="todas as estimativas fechadas";
+  if(categoria){const c=am.filter(a=>a.e.categoria===categoria); if(c.length>=3){am=c;rot=`categoria “${categoria}”`}}
+  if(am.length<2) return {n:am.length,rot};
+  const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+  let tipo="unidade", a=0, b=med(am.filter(x=>x.x2>0).map(x=>x.y/x.x2))||0;
+  if(am.length>=5){const S11=am.reduce((s,x)=>s+x.x1*x.x1,0),S12=am.reduce((s,x)=>s+x.x1*x.x2,0),S22=am.reduce((s,x)=>s+x.x2*x.x2,0),S1y=am.reduce((s,x)=>s+x.x1*x.y,0),S2y=am.reduce((s,x)=>s+x.x2*x.y,0),D=S11*S22-S12*S12;
+    if(Math.abs(D)>1e-9){const aa=(S1y*S22-S2y*S12)/D, bb=(S2y*S11-S1y*S12)/D; if(aa>=0&&bb>=0){a=aa;b=bb;tipo="regressao"}}}
+  if(!b&&!a){a=med(am.map(x=>x.y/x.x1));tipo="demanda"}
+  const prev=x=>a*x.x1+b*x.x2, rz=am.map(x=>prev(x)?x.y/prev(x):1).sort((p,q)=>p-q), q=f=>rz[Math.min(rz.length-1,Math.max(0,Math.round(f*(rz.length-1))))];
+  return {n:am.length,nReal:am.filter(x=>x.real).length,rot,tipo,a,b,lo:am.length>=10?q(.1):rz[0],hi:am.length>=10?q(.9):rz[rz.length-1],vh:med(am.map(x=>x.vh).filter(Boolean))||0,prev:(x1,x2)=>a*x1+b*x2};
+}
+function renderParamBox(r){const bx=$("#paramBox"); if(!bx) return;
+  const m=modeloParam(est.categoria,est.familia||est.id), me=amostraParam(est);
+  if(!r.base||m.n<2||!me.x1){bx.innerHTML=r.base?`<hr><div class="so-int muted" style="font-size:13px"><b style="color:var(--text)">Cruzamento paramétrico</b> · precisa de 2 ou mais estimativas fechadas no histórico (há ${m.n}).</div>`:"";return}
+  const p=m.prev(me.x1,me.x2), d=p?(r.total/60/p-1)*100:0, fora=r.total/60<p*m.lo||r.total/60>p*m.hi;
+  bx.innerHTML=`<hr><div class="so-int" style="font-size:13px"><b>Cruzamento paramétrico</b> <span class="muted">· ${m.n} estimativas (${m.nReal} com realizado), ${esc(m.rot)}</span><br>
+    Pelo histórico, ${me.x1} demanda${me.x1>1?"s":""} e ${num(me.x2,0)} unidades levariam ≈ <b>${hrs(p*60)}</b> <span class="muted">(faixa ${hrs(p*m.lo*60)} a ${hrs(p*m.hi*60)})</span>.
+    ${Math.abs(d)<10?'<span class="diff down">A estimativa detalhada bate com o histórico.</span>':`A detalhada está <b class="diff ${fora?"up":""}">${d>0?"+":""}${num(d,0)}%</b> ${d>0?"acima":"abaixo"}${fora?" e fora da faixa: revise o escopo ou as quantidades":""}.`}</div>`;
+}
+function abrirRapida(){
+  const cats=[...new Set(todasEstimativas().map(e=>e.categoria).filter(Boolean))].sort();
+  abrirModal("Estimativa rápida (paramétrica)",`<p class="muted">Ordem de grandeza antes do briefing detalhado, pelo histórico das estimativas fechadas: horas ≈ por demanda + por unidade (soma das quantidades das linhas). Use para responder rápido “quanto custa mais ou menos?” e qualificar o lead; o preço firme sai da estimativa detalhada.</p>
+    <div class="row"><label style="flex:1">Categoria<input id="rpCat" list="rpCats" placeholder="opcional"><datalist id="rpCats">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></label>
+    <label style="width:130px">Demandas<input id="rpD" type="number" min="1" value="3"></label><label style="width:130px">Unidades<input id="rpU" type="number" min="0" value="20"></label></div>
+    <div id="rpOut" style="margin-top:10px"></div>`,
+    [{label:"Criar estimativa de ordem de grandeza",pri:true,id:"rpCriar",fn:()=>{
+      const m=modeloParam($("#rpCat").value.trim(),null), x1=Math.max(1,+$("#rpD").value||1), x2=Math.max(0,+$("#rpU").value||0); if(m.n<2) return;
+      const h=m.prev(x1,x2), cat=$("#rpCat").value.trim(); persist();
+      const d={id:uid(),nome:"Ordem de grandeza (paramétrica)",status:"estimar",descMig:true,risco:db.cfg.riscos[0].id,obs:`Gerado pela estimativa rápida: ${x1} demanda(s), ${x2} unidade(s), ${m.n} estimativas de ${m.rot}. Faixa ${hrs(h*m.lo*60)} a ${hrs(h*m.hi*60)}. Detalhe as demandas antes de fechar.`,linhas:[]};
+      const e=novaEstimativa(arqCliSel,{nome:"Ordem de grandeza"+(cat?" · "+cat:""),classe:"rom",...(cat?{categoria:cat}:{})});
+      const f=fatorDem(d,e); d.linhas.push({cod:"",desc:"Estimativa paramétrica pelo histórico",det:`${x1} demandas · ${x2} unidades`,qtd:1,min:Math.round(h*60/f)});
+      arq.estimativas[e.id].demandas=[d]; save(K_ARQ,arq); fecharModal(); abrirEstimativa(e.id);
+    }}]);
+  const at=()=>{const m=modeloParam($("#rpCat").value.trim(),null), x1=Math.max(1,+$("#rpD").value||1), x2=Math.max(0,+$("#rpU").value||0);
+    $("#rpCriar").disabled=m.n<2;
+    if(m.n<2){$("#rpOut").innerHTML=`<div class="msg err">Precisa de pelo menos 2 estimativas fechadas no histórico (há ${m.n}).</div>`;return}
+    const h=m.prev(x1,x2);
+    $("#rpOut").innerHTML=`<div class="kpi" style="grid-template-columns:repeat(3,1fr)"><div><b>${hrs(h*60)}</b><span>provável</span></div><div><b>${hrs(h*m.lo*60)} a ${hrs(h*m.hi*60)}</b><span>faixa do histórico</span></div><div><b>${m.vh?brl(h*m.vh):"—"}</b><span>${m.vh?`≈ ${brl(h*m.lo*m.vh)} a ${brl(h*m.hi*m.vh)}`:"sem valor médio"}</span></div></div>
+      <p class="muted" style="margin:6px 0 0">Base: ${m.n} estimativas de ${esc(m.rot)}, ${m.nReal} com realizado. Modelo: ${m.tipo==="regressao"?`${num(m.a,1)} h por demanda + ${num(m.b,2)} h por unidade (regressão)`:m.tipo==="unidade"?`${num(m.b,2)} h por unidade (mediana; com 5 ou mais, vira regressão)`:`${num(m.a,1)} h por demanda (mediana)`}.${m.n<5?" Amostra pequena: trate como palpite.":""}</p>`};
+  ["rpCat","rpD","rpU"].forEach(id=>$("#"+id).addEventListener("input",at)); at();
+}
+$("#arqRapida").onclick=abrirRapida;
 
 /* ================= PROPOSTA PREMIUM ================= */
 const DESC_FASE={"P&D":"Desenho, protótipo e definição técnica de soluções inéditas antes de qualquer cadastro.",
@@ -4189,17 +4291,57 @@ ${catalogoIA()}
 BRIEFING:
 ${brief.slice(0,20000)}`;
 }
+function historicoIA(){
+  const cods=new Set(), ls=[]; est.demandas.forEach(d=>contaDem(d)&&d.linhas.forEach(l=>l.cod&&cods.add(l.cod)));
+  const ag={}; todasEstimativas().filter(e=>(e.familia||e.id)!==(est.familia||est.id)).forEach(e=>(e.demandas||[]).forEach(d=>d.linhas.forEach(l=>{if(!cods.has(l.cod)||!(+l.real>0)) return; const a=ag[l.cod]||(ag[l.cod]={n:0,e:0,r:0}); a.n++; a.e+=lineMin(l); a.r+=+l.real})));
+  Object.entries(ag).filter(([,a])=>a.n>=3&&a.e).sort((x,y)=>Math.abs(y[1].r/y[1].e-1)-Math.abs(x[1].r/x[1].e-1)).slice(0,12).forEach(([c,a])=>ls.push(`- ${c}: real/estimado ${num(a.r/a.e,2)} em ${a.n} linhas`));
+  const rc=refClasse(), m=modeloParam(est.categoria,est.familia||est.id), me=amostraParam(est), tx=taxaConversao(), x=inicioSemSobrecarga(), rs=riscosEst();
+  return `\nHISTÓRICO DA CONSULTORIA:
+Processos desta estimativa já medidos (real ÷ estimado):\n${ls.join("\n")||"- sem medições suficientes"}
+Classe de referência (${rc.rot}): ${rc.n} estimativas com realizado${rc.n?`, fator real/estimado ${num(rc.fator,2)}`:""}${est.correcao?`; correção × ${num(est.correcao.fator,2)} já aplicada`:"; correção não aplicada"}.
+Paramétrico: ${m.n>=2?`${me.x1} demandas e ${num(me.x2,0)} unidades → ≈ ${num(m.prev(me.x1,me.x2),1)} h (faixa ${num(m.prev(me.x1,me.x2)*m.lo,1)}–${num(m.prev(me.x1,me.x2)*m.hi,1)} h), base ${m.n} estimativas`:"histórico insuficiente"}.
+Classe da estimativa: ${CLASSES[est.classe]?classeTxt(est.classe):"não definida"}. Conversão comercial: ${tx.medida?num(tx.t*100,0)+"%":"ainda não medida"}.
+Capacidade: ${x&&x.inicio?`início sem sobrecarga ${fmtD(x.inicio)}, entrega ${fmtD(x.entrega)}`:"sem encaixe nos próximos 6 meses"}${est.prazo?`; prazo do cliente ${fmtD(est.prazo)}`:""}.
+Riscos registrados: ${rs.length?rs.map(r=>`${r.desc} (${r.prob}% × ${num((+r.imp||0)/60,1)} h)`).join("; "):"nenhum"}.`;
+}
+function promptRiscos(){
+  const dems=est.demandas.filter(d=>contaDem(d)&&d.linhas.length);
+  const txt=dems.map(d=>`## ${d.nome} (${hrs(d.linhas.reduce((s,l)=>s+lineMin(l),0))})\n`+d.linhas.map(l=>{const p=proc(l.cod);return `- ${p?p.nome:l.desc}${l.det?" — "+l.det:""} ×${l.qtd}`}).join("\n")+((d.escopo||{}).briefing?`\nBriefing: ${d.escopo.briefing}`:"")).join("\n\n");
+  return `Você é um gerente de projetos sênior (PMI) da indústria moveleira (${catNome(catAtual())}). Identifique os riscos ESPECÍFICOS desta estimativa, não genéricos.
+Para cada risco: descrição curta, a demanda afetada (nome exato da lista, ou "geral"), probabilidade em % (5 a 90), impacto em horas de retrabalho se acontecer, a resposta (como prevenir ou mitigar) e se deve aparecer para o cliente (true quando depende de algo do cliente: prazo de validação, informação, fornecedor dele).
+Não repita os já registrados. Entre 4 e 8 riscos. Responda APENAS com JSON:
+{"riscos":[{"desc":"","demanda":"geral","prob":30,"imp_h":4,"resp":"","cli":false}]}
+
+Exemplos do formato de riscos que esta consultoria usa: ${RISCOS_SUG.slice(0,3).map(x=>x.desc).join("; ")}.
+Já registrados: ${riscosEst().map(r=>r.desc).join("; ")||"nenhum"}.
+${historicoIA()}
+
+ESTIMATIVA:
+${txt.slice(0,30000)}`;
+}
+let iaRiscos=[];
+function mostrarRiscosIA(r){
+  const nomes=new Map(est.demandas.map(d=>[norm(d.nome),d]));
+  iaRiscos=(Array.isArray(r&&r.riscos)?r.riscos:[]).filter(x=>x&&x.desc).map(x=>{const d=nomes.get(norm(String(x.demanda||"")));
+    return {id:uid(),desc:String(x.desc),dem:d?demKey(d):"",demNome:d?d.nome:"geral",prob:Math.max(1,Math.min(95,Math.round(+x.prob||30))),imp:Math.max(15,Math.round((+x.imp_h||2)*60)),resp:String(x.resp||""),cli:!!x.cli}});
+  $("#iaOut").innerHTML=iaRiscos.length?`<h3 style="margin:14px 0 6px">Riscos sugeridos</h3>`+iaRiscos.map((x,i)=>`<div class="card" style="padding:8px 12px;margin-bottom:6px"><label style="flex-direction:row;align-items:flex-start;gap:8px;font-size:14px;color:var(--text)"><input type="checkbox" data-iar="${i}" checked><span><b>${esc(x.desc)}</b> <span class="pill">${esc(x.demNome)}</span> <span class="pill">${x.prob}% × ${hm(x.imp)} = ${hm(emvRisco(x))}</span>${x.cli?' <span class="pill h">cliente</span>':""}<br><span class="muted">${esc(x.resp)}</span></span></label></div>`).join("")
+    +`<div class="toolbar"><button class="btn pri" id="iaRkAdd">Adicionar ao registro de riscos</button></div>`:'<div class="msg err">O assistente não sugeriu riscos. Detalhe mais a estimativa.</div>';
+  const b=$("#iaRkAdd"); if(b) b.onclick=()=>{const sel=iaRiscos.filter((x,i)=>document.querySelector(`[data-iar="${i}"]`).checked).map(({demNome,...x})=>x); if(!sel.length) return;
+    est.riscos=[...riscosEst(),...sel]; persist(); renderEst(); fecharModal(); uiAlert(`${sel.length} risco(s) no registro. Para a reserva usar o valor esperado deles, escolha “Registro de riscos” em Resultado › Riscos.`)};
+}
 function promptRevisar(){
   const r=calc();
   const txt=est.demandas.filter(d=>contaDem(d)).map(d=>`## ${d.nome} (risco: ${riscoDe(d).nome})\n`+d.linhas.map(l=>{const p=proc(l.cod);return `- ${l.cod||"avulsa"} ${p?p.nome:l.desc}${l.det?" — "+l.det:""}: ${l.qtd} × ${l.min} min${p&&+l.min!==+p.min?` (padrão ${p.min})`:""}`}).join("\n")).join("\n\n");
   return `Você é um revisor sênior de estimativas na indústria moveleira (${catNome(catAtual())}). Revise a estimativa abaixo e aponte, em português, de forma direta e em tópicos curtos:
 1. Etapas que costumam faltar (testes, revisão de referência/orçamento, publicação, administrativo) por demanda.
+1b. Use o HISTÓRICO: processos que costumam estourar nesta consultoria, a correção da classe de referência, o cruzamento paramétrico e a fila da equipe. Diga onde a estimativa ignora o que o histórico mostra.
 2. Quantidades ou tempos que parecem fora do padrão (compare com o padrão do catálogo).
 3. Riscos de escopo e premissas que deveriam ir para a proposta.
 4. Uma frase final com a sua avaliação de confiança na estimativa (alta, média ou baixa) e por quê.
 Não reescreva a estimativa inteira. No máximo 15 tópicos.
 
 Total: ${num(r.base/60)} h técnicas + ${num(r.res/60)} h de reserva; margem ${num(r.margemPct,0)}%.
+${historicoIA()}
 
 ESTIMATIVA:
 ${txt.slice(0,40000)}
@@ -4225,8 +4367,15 @@ $("#btnIA").onclick=async()=>{
       out.innerHTML='<div class="msg">Revisando… <button class="btn sm" id="iaStop">Parar</button></div><div class="ia-rev" id="iaTxt"></div>'; $("#iaStop").onclick=()=>iaCtl.abort();
       try{await iaSample(promptRevisar(),{signal:iaCtl.signal,onText:({text})=>{$("#iaTxt").textContent=text}});out.querySelector(".msg").remove()}
       catch(e){const m=out.querySelector(".msg"); if(m){m.className=e&&e.code==="cancelled"?"msg":"msg err";m.textContent=e&&e.code==="cancelled"?"Interrompido.":iaErro(e)}}
+    }},
+    {label:"Sugerir riscos",id:"iaRk",fn:async()=>{
+      if(!iaSample) return; if(!est.demandas.some(d=>contaDem(d)&&d.linhas.length)){uiAlert("Monte as demandas antes de pedir os riscos.");return}
+      iaCtl=new AbortController(); const out=$("#iaOut"); out.innerHTML='<div class="msg">Levantando riscos… <button class="btn sm" id="iaStop">Parar</button></div>'; $("#iaStop").onclick=()=>iaCtl.abort();
+      try{mostrarRiscosIA(await iaSample.json(promptRiscos(),{signal:iaCtl.signal}))}
+      catch(e){out.innerHTML=e&&e.code==="cancelled"?"":`<div class="msg err">${esc(iaErro(e))}</div>`}
     }}]);
-  if(!iaSample){$("#iaMontar").disabled=true;$("#iaRev").disabled=true}
+  if(!iaSample){$("#iaMontar").disabled=true;$("#iaRev").disabled=true;$("#iaRk").disabled=true}
+  if(est.status==="fechada") $("#iaRk").disabled=true;
 };
 function mostrarIA(){
   const r=iaRes||{}, dems=Array.isArray(r.demandas)?r.demandas:[];
