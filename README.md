@@ -345,3 +345,28 @@ prazo (dias)    = total ÷ (horas produtivas/dia × pessoas)
 - **Quantidade:** `3` ou `3un`; uma duração (`3h`) vira unidades pelo tempo de cada uma.
 - **Real** (calibração): aceita `45m`, `1h30`, `0,5d`; número sozinho = minutos.
 - **Linhas avulsas:** têm unidade de contagem editável e aceitam a duração direto na quantidade (`2h` → 1 × 2h) ou um valor (`R$ 800`).
+
+## Ciclo estimado × realizado: curva de aprendizagem, aditivos e Toggl reforçado
+
+**Curva de aprendizagem (Lei de Wright).** Em itens repetidos, o 20º sai mais rápido que o 1º. Com curva de 85%, cada vez que a quantidade dobra, o tempo por unidade cai para 85% (2ª unidade = 85% da 1ª, 4ª = 72%, 8ª = 61%).
+- **Parâmetros › Curva de aprendizagem padrão (%)**: 100 = sem curva (padrão, nada muda até você ajustar).
+- **Banco › Editar processo › Curva (%)**: curva própria do processo (vazio = padrão). O editor mostra o efeito em 2, 5, 10 e 20 unidades.
+- Na estimativa, a linha mostra "curva 85% · −X" e a memória de cálculo soma o ganho total.
+- **Fechar a estimativa congela a curva** em cada linha: mudar a curva do processo depois não altera contrato fechado. Reabrir volta a usar a curva viva. Estimativas fechadas antes deste recurso ficam congeladas sem curva.
+- A calibração usa a quantidade equivalente: o tempo sugerido é o da 1ª unidade.
+
+**Aditivos de escopo.** Botão **+ Aditivo** na barra da estimativa (funciona com a estimativa fechada).
+- O aditivo é uma demanda numerada (Aditivo nº 1, 2…) com a solicitação do cliente e status **Proposto / Aprovado / Recusado**. Orça com o mesmo banco, modelos e perfil.
+- Fica **fora do contrato original**: escopo, proposta, Zoho Invoice e o total da estimativa não mudam.
+- **Proposto**: continua editável mesmo com a estimativa fechada.
+- **Aprovado**: registra quem aprovou e por onde, congela a curva e entra no **contrato atualizado**, no cronograma, no Toggl e no Zoho Projects.
+- **Termo do aditivo**: documento para imprimir/baixar com solicitação, atividades, critérios, contrato original, aditivos anteriores, este aditivo, contrato atualizado, impacto no prazo, condições de pagamento e assinaturas.
+- No Resultado, o bloco **Aditivos de escopo** mostra aprovados, propostos, contrato atualizado, % das horas contratadas e (interno) a margem dos aditivos.
+
+**Toggl: importação do realizado reforçada.** Além das tasks geradas pelo EstimaCerto, cada lançamento é reconhecido por:
+- **Projeto**: nome gerado pelo EstimaCerto, nome igual ao da demanda ou que termine com ele.
+- **Passo**: task exata, **número do passo** no início ("07. …") ou **código do processo** (ex.: MDL-02) na task ou na descrição. Código repetido em várias linhas divide o tempo na proporção do estimado.
+- Lançamentos sem passo reconhecido ficam como **real sem passo** da demanda. Projetos de fora são listados no resumo.
+- Reimportar substitui o realizado dos passos que vierem no arquivo.
+
+**Calibração.** Novos indicadores: **viés** (real × estimado), **erro médio absoluto** (meta < 15%) e **aditivos ÷ contrato**. Nova tabela **Por estimativa**: estimado × real, desvio, margem planejada × margem real e aditivos aprovados.

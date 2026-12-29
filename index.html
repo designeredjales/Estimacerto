@@ -68,6 +68,10 @@ td.acts{white-space:nowrap}td.acts .x{font-size:16px}
 .dem-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .dem-h input.nome{font-weight:600;font-size:16px;flex:1;min-width:200px}
 .dem.disc{opacity:.85;border-style:dashed}
+.dem.adt{border-left:4px solid var(--accent)}.dem.adt.adt-rec{opacity:.6}
+.adt-n{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);font-weight:600}
+.adt-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:6px 0 2px}.adt-meta label{flex:1;min-width:220px}
+#adtBox .mgrid{margin-top:6px}
 .addrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
 .addrow select{flex:1;min-width:220px}
 .sub{display:flex;justify-content:flex-end;gap:16px;margin-top:8px;font-size:14px}
@@ -306,6 +310,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
         </div>
         <div id="margemBox"></div>
         <div id="realBox"></div>
+        <div id="adtBox"></div>
         <hr>
         <h3 style="margin-bottom:6px">Condições comerciais</h3>
         <p class="muted" style="font-size:12px;margin:0 0 6px">Desconto e pagamento valem para o escopo, a proposta e o Zoho Invoice.</p>
@@ -467,7 +472,9 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
       <label>Gestão extra (%)<input id="cGest" type="number" min="0" step="1"></label>
       <label>Fator otimista<input id="cOti" type="number" min="0" step="0.05"></label>
       <label>Fator pessimista<input id="cPes" type="number" min="0" step="0.05"></label>
+      <label title="Lei de Wright: cada vez que a quantidade dobra, o tempo por unidade cai para este percentual. 100 = sem curva. Cada processo pode ter a sua no Banco.">Curva de aprendizagem padrão (%)<input id="cCurva" type="number" min="50" max="100" step="1"></label>
     </div>
+    <p class="muted" style="margin-top:8px"><b>Curva de aprendizagem:</b> em itens repetidos, o 20º sai mais rápido que o 1º. Com 85%, a 2ª unidade leva 85% da 1ª, a 4ª leva 72%, a 8ª leva 61%. Use 100% (sem curva) como padrão e ajuste nos processos repetitivos (módulos, variações, cadastros em série). Estimativas fechadas guardam a curva do momento do fechamento.</p>
     <p class="muted" style="margin-top:12px">O “Administrativo” de cada demanda já entra como processo (ADM-01). Use “Gestão extra” só para overhead fora disso; ela soma à reserva de risco de cada demanda.</p>
   </div>
   <div class="card">
@@ -670,6 +677,7 @@ function completarDb(){
   db.processos.forEach(p=>{if(p.tUn==="h") p.tUn="hr"});
   if(c.margemAlvo==null) c.margemAlvo=40;
   if(c.gest==null) c.gest=0;
+  if(c.curva==null) c.curva=100;
   if(!c.empresa) c.empresa={nome:"Diâmetro Design for Business",assinatura:"",cargo:"Consultor estratégico",contato:"",mantra:"Viva para transformar, sonhe para realizar e firme que vai!"};
   if(!Array.isArray(c.feriados)) c.feriados=[];
   if(!db.templates) db.templates=[];
@@ -738,6 +746,7 @@ const semTs=o=>JSON.stringify({...o,_ts:0,atualizadoEm:0});
   if(!Object.keys(arq.clientes).length){const c={id:uid(),nome:est.nome==="Estimativa LT"?"Exemplo":"Geral",criadoEm:Date.now()};arq.clientes[c.id]=c;if(aparelhoNovo) semente.cli=c.id}
   if(!est.id){const t=Date.now();Object.assign(est,{id:uid(),clienteId:Object.keys(arq.clientes)[0],versao:1,status:"rascunho",arquivada:false,criadoEm:t,atualizadoEm:t});est.familia=est.id;if(aparelhoNovo) semente.est=est.id}
   if(!arq.estimativas[est.id]) arq.estimativas[est.id]=clone(est);
+  fixarCurva(est); Object.values(arq.estimativas).forEach(fixarCurva);
 })();
 let dbJson=semTs(db);
 const persist=()=>{
@@ -799,8 +808,8 @@ const Sync={db:null,timers:{},last:{},chain:{},primeira:true,
         const r=ch.doc.data(), loc=arq.estimativas[id];
         this.last["estimativas/"+id]=JSON.stringify(r);
         if(!loc||(r.atualizadoEm||0)>=(loc.atualizadoEm||0)){
-          arq.estimativas[id]=clone(r);
-          if(est.id===id&&semTs(r)!==semTs(est)){est=clone(r);save(K_EST,est);renderEst()}
+          arq.estimativas[id]=clone(r); fixarCurva(arq.estimativas[id]);
+          if(est.id===id&&semTs(arq.estimativas[id])!==semTs(est)){est=clone(arq.estimativas[id]);save(K_EST,est);renderEst()}
         }else this.est(id);
       });
       if(pe){pe=false;
@@ -885,13 +894,30 @@ const temRegra=md=>!!md&&(+md.minimo>0||(md.arred||"nao")!=="nao");
 const descRegra=md=>temRegra(md)?[+md.minimo>0?`mínimo ${num(+md.minimo,2)} ${md.sigla}`:"",md.arred==="inteiro"?`${md.sigla} inteiro`:md.arred==="meio"?`de meio em meio ${md.sigla}`:""].filter(Boolean).join(" · "):"";
 const medLinha=l=>medida(l.tUn||tUnDe(proc(l.cod)));
 const valorUnit=l=>+(l.valor??(proc(l.cod)||{}).valor)||0;
+// Curva de aprendizagem (Lei de Wright): cada vez que a quantidade dobra, o tempo por unidade cai para c% do anterior.
+// 100% = sem curva. Vale do processo (ou o padrão de Parâmetros); a estimativa fechada guarda a curva em cada linha (l.curva).
+const curvaVivo=l=>{const p=l.cod&&proc(l.cod); if(!p) return 100; const c=p.curva!=null&&p.curva!==""?p.curva:db.cfg.curva; return Math.min(100,Math.max(50,+c||100))};
+const curvaDe=l=>l.curva!=null?Math.min(100,Math.max(50,+l.curva||100)):curvaVivo(l);
+// unidades equivalentes: 1ª unidade = 1, i-ésima = i^log2(c); fração da última unidade proporcional
+function qtdCurva(q,c){q=+q||0; if(c>=100||q<=1) return q; const b=Math.log2(c/100), n=Math.floor(q); let s=0;
+  if(n<=20000) for(let i=1;i<=n;i++) s+=i**b; else s=((n+0.5)**(1+b)-0.5**(1+b))/(1+b);
+  return s+(q-n)*(n+1)**b}
+const fatorCurva=l=>{const q=+l.qtd||0; return q>0?qtdCurva(q,curvaDe(l))/q:1};
+// estimativa fechada antes da curva existir: congela sem curva, para o valor fechado não mudar
+function fixarCurva(e){if(!e||e.status!=="fechada"||e.curvaFix) return false; (e.demandas||[]).forEach(d=>(d.linhas||[]).forEach(l=>{if(l.curva==null) l.curva=100})); e.curvaFix=1; return true}
 // tempo de uma linha: medidas de tempo com regra arredondam o total na própria medida (23 h em pct10 → 3 pacotes = 30 h)
 function lineMin(l){const md=medLinha(l); if(md&&md.tipo==="valor") return 0;
-  const raw=(+l.qtd||0)*(+l.min||0); if(!raw||!temRegra(md)||!(md.min>0)) return raw; return arredMed(raw/md.min,md)*md.min}
+  const raw=qtdCurva(+l.qtd||0,curvaDe(l))*(+l.min||0); if(!raw||!temRegra(md)||!(md.min>0)) return raw; return arredMed(raw/md.min,md)*md.min}
 // valor fixo de uma linha em medida de valor (R$ por unidade): a regra vale sobre a quantidade
 function lineValor(l){const md=medLinha(l); if(!md||md.tipo!=="valor") return 0; return arredMed(+l.qtd||0,md)*valorUnit(l)}
 // demanda entra nos totais, no Toggl e no Zoho só se não estiver em discussão nem ignorada
-const contaDem=d=>d.status!=="discussao"&&!d.ignorada;
+const contaDem=d=>d.status!=="discussao"&&!d.ignorada&&!d.aditivo;
+// Aditivo de escopo = demanda pedida depois do contrato. Fica fora do contrato original (escopo, proposta, Zoho Invoice);
+// aprovado, entra na execução (cronograma, Toggl, Zoho Projects) e no contrato atualizado.
+const ADT_ST={proposto:"Proposto",aprovado:"Aprovado",recusado:"Recusado"};
+const adtAprov=d=>!!(d.aditivo&&d.aditivo.status==="aprovado");
+const adtAberto=d=>!!(d.aditivo&&(d.aditivo.status||"proposto")==="proposto");
+const contaExec=d=>contaDem(d)||(adtAprov(d)&&d.status!=="discussao"&&!d.ignorada);
 const ANDAMENTO=[["nao_iniciada","Não iniciada"],["andamento","Em andamento"],["aguardando","Aguardando cliente"],["bloqueada","Bloqueada"],["concluida","Concluída"]];
 const andLabel=v=>(ANDAMENTO.find(a=>a[0]===v)||ANDAMENTO[0])[1];
 let mostrarIgn=false;
@@ -921,7 +947,8 @@ const riscoDe=d=>db.cfg.riscos.find(r=>r.id===d.risco)||db.cfg.riscos[0];
 const fatorDem=d=>1+((+riscoDe(d).pct||0)+(+db.cfg.gest||0))/100;   // reserva de risco da demanda + gestão extra
 function calc(e=est){
   const c=db.cfg, porDem=[], porFase={}, porAnd={}, porDemVal=[];
-  let base=0, res=0, valor=0, custo=0, real=0, estComReal=0, valReal=0, custoReal=0;
+  let base=0, res=0, valor=0, custo=0, real=0, estComReal=0, valReal=0, custoReal=0, ganhoCurva=0;
+  const adt={aprov:{n:0,h:0,valor:0,custo:0},prop:{n:0,h:0,valor:0,custo:0}};
   // horas (com reservas) que decidem as faixas de preço
   const hDe=d=>d.linhas.reduce((s,l)=>s+lineMin(l),0)*fatorDem(d)/60, hTot={est:0};
   (e.demandas||[]).forEach(d=>{if(!contaDem(d)) return;const h=hDe(d),id=perfilDe(d,e).id;hTot.est+=h;hTot[id]=(hTot[id]||0)+h});
@@ -933,16 +960,20 @@ function calc(e=est){
     if(fx.k!=null&&contaDem(d)&&hd>0){const ch=pf.id+"|"+(pf.faixaBase==="demanda"?d.nome:"");faixasAplic[ch]=faixasAplic[ch]||{perfil:pf.nome,base:pf.faixaBase||"estimativa",dem:pf.faixaBase==="demanda"?d.nome:"",fx}}
     const fixo=d.linhas.reduce((s2,l)=>s2+lineValor(l),0), vd=hd*taxa+fixo, cd=hd*(+pf.custo||0);
     porDemVal.push({valor:vd,custo:cd,margem:vd?(vd-cd)/vd*100:0,taxa,fx,fixo});
-    if(!contaDem(d)) return;
-    base+=t; res+=t*(f-1); valor+=vd; custo+=cd;
-    porAnd[d.andamento||"nao_iniciada"]=(porAnd[d.andamento||"nao_iniciada"]||0)+t;
+    if(d.aditivo&&!d.ignorada&&d.status!=="discussao"){const k=adtAprov(d)?"aprov":adtAberto(d)?"prop":null;
+      if(k){const b=adt[k]; b.n++; b.h+=t*f; b.valor+=vd; b.custo+=cd}}
+    if(!contaExec(d)) return;
+    const noContrato=contaDem(d);
+    if(noContrato){base+=t; res+=t*(f-1); valor+=vd; custo+=cd;
+      porAnd[d.andamento||"nao_iniciada"]=(porAnd[d.andamento||"nao_iniciada"]||0)+t}
     d.linhas.forEach(l=>{
-      porFase[lineFase(l)]=(porFase[lineFase(l)]||0)+lineMin(l);
+      if(noContrato){porFase[lineFase(l)]=(porFase[lineFase(l)]||0)+lineMin(l);
+        if(!ehValor(siglaDe(l.tUn||tUnDe(proc(l.cod))))) ganhoCurva+=Math.max(0,((+l.qtd||0)-qtdCurva(+l.qtd||0,curvaDe(l)))*(+l.min||0))}
       if(temReal(l)){real+=+l.real;estComReal+=lineMin(l);valReal+=lineMin(l)*f/60*taxa;custoReal+=(+l.real)/60*(+pf.custo||0)}
     });
   });
   const total=base+res, fech=fechamento(valor,e), final=fech.final, margem=final-custo, alvo=(+c.margemAlvo||0)/100;
-  return {base,res,total,porDem,porDemVal,porFase,porAnd,faixas:Object.values(faixasAplic),real,estComReal,valor,custo,margem,fech,desc:fech.desc,final,
+  return {base,res,total,ganhoCurva,adt,contratoAtual:final+adt.aprov.valor,porDem,porDemVal,porFase,porAnd,faixas:Object.values(faixasAplic),real,estComReal,valor,custo,margem,fech,desc:fech.desc,final,
     margemPct:final?margem/final*100:0, valReal, custoReal, margemRealPct:valReal?(valReal-custoReal)/valReal*100:null,
     precoMinAlvo:total&&alvo<1&&fech.pct<100?custo/(1-alvo)/(total/60)/(1-fech.pct/100):0,
     dias:total/60/(c.hdia*c.equipe), min:total*c.oti, max:total*c.pes};
@@ -1108,6 +1139,7 @@ function renderEstBar(){
     ${est.arquivada?'<span class="pill st-a">arquivada</span>':""}
     <span style="flex:1"></span>
     ${fechada?'<button class="btn" id="btnReabrir">Reabrir para edição</button>':'<button class="btn pri" id="btnFechar">Fechar estimativa</button>'}
+    <button class="btn" id="btnAditivo" title="Pedido do cliente depois do contrato: orça com o mesmo banco, aprova à parte e gera o termo de aditivo">+ Aditivo</button>
     <button class="btn" id="btnNovaVersao">Nova versão</button>
     <button class="btn" id="btnSalvarTpl">Salvar como template</button>
     ${fechada?`<button class="btn" id="btnAprov">${est.aprovacao?"Aprovação…":"Registrar aprovação"}</button>`:""}`;
@@ -1169,25 +1201,30 @@ function renderEstCorpo(){
       const desc=p?(p.desc?`<span title="${esc(p.desc)}" style="text-decoration:underline dotted">${esc(p.nome)}</span>`:esc(p.nome)):(l.desc?esc(l.desc):'<span class="muted">processo não encontrado</span>');
       const tu=siglaDe(l.tUn||tUnDe(p)), val=ehValor(tu), md=medida(tu), pv=p&&ehValor(tUnDe(p));
       const dif=p?(val?(pv&&l.valor!=null&&+l.valor!==+(p.valor||0)?`<div class="diff">padrão ${brl(+p.valor||0)}</div>`:""):(!pv&&+l.min!==+p.min?`<div class="diff ${+l.min>p.min?"up":"down"}">padrão ${fmtT(p.min,tUnDe(p))}</div>`:"")):"";
-      const raw=(+l.qtd||0)*(+l.min||0), cobra=val?(arredMed(+l.qtd||0,md)!==(+l.qtd||0)?`cobra ${num(arredMed(+l.qtd||0,md),2)}`:""):(md&&temRegra(md)&&Math.abs(lineMin(l)-raw)>1e-6?`cobra ${nCel(lineMin(l)/md.min)} ${md.sigla}`:"");
+      const cv=curvaDe(l), raw=qtdCurva(+l.qtd||0,cv)*(+l.min||0), semCv=(+l.qtd||0)*(+l.min||0), cobra=val?(arredMed(+l.qtd||0,md)!==(+l.qtd||0)?`cobra ${num(arredMed(+l.qtd||0,md),2)}`:""):(md&&temRegra(md)&&Math.abs(lineMin(l)-raw)>1e-6?`cobra ${nCel(lineMin(l)/md.min)} ${md.sigla}`:"");
       return cab+`<tr${b?' class="blk-l"':""}>
         <td>${p?esc(p.cod):'<span class="pill">avulso</span>'}</td>
         <td>${desc}<input class="det" placeholder="detalhe / variante" value="${esc(l.det)}" data-d="${di}" data-l="${li}" data-k="det" style="margin-top:3px;font-size:13px"></td>
         <td class="muted">${p?esc(p.un):`<input class="ucel" value="${esc(l.un||"unid.")}" list="dlUnidades" data-d="${di}" data-l="${li}" data-k="un" title="Unidade de contagem da linha avulsa">`}</td>
         <td class="n"><input class="qcel" value="${nCel(l.qtd)}" data-d="${di}" data-l="${li}" data-k="qtd" title="Quantidade (3 ou 3un) ou uma duração (2h, 1d) que vira unidades">${cobra?`<div class="diff" title="${esc(descRegra(md))}">${cobra}</div>`:""}</td>
         <td class="n">${celNM(l.min,valorUnit(l),tu,`data-d="${di}" data-l="${li}" data-k="min"`,`${val?"Valor por unidade (R$)":"Tempo por unidade"}; aceita 30m, 1,5h, 1h30, 0,5d, 2pct10, R$ 1.500${p&&!val?", 2x = 2× o padrão":""}`)}${dif}</td>
-        <td class="n"><b>${val?brl(lineValor(l)):hm(lineMin(l))}</b></td>
+        <td class="n"><b>${val?brl(lineValor(l)):hm(lineMin(l))}</b>${!val&&semCv-raw>0.5?`<div class="diff down so-int" title="Curva de aprendizagem ${num(cv)}%: cada vez que a quantidade dobra, o tempo por unidade cai para ${num(cv)}%. Sem curva: ${hm(semCv)}.">curva ${num(cv)}% · −${hm(semCv-raw)}</div>`:""}</td>
         <td class="n noprint so-int"><input class="tcel" placeholder="—" value="${l.real!=null&&l.real!==""?celTempo(+l.real,+l.real>=60?"hr":"min"):""}" data-d="${di}" data-l="${li}" data-k="real" title="Tempo realizado: 45m · 1h30 · 0,5d (calibração)"></td>
         <td class="noprint"><button class="x" data-dell="${di}:${li}" title="Remover linha">×</button></td></tr>`;
     }).join("");
-    return `<div class="card dem ${disc?"disc":""}">
+    const ad=d.aditivo, adtHead=ad?`<span class="pill adt-n" title="Aditivo de escopo: fora do contrato original">Aditivo nº ${ad.n}</span>
+        <select data-d="${di}" data-adts="1" style="width:auto" title="Proposto: em negociação, fora dos totais. Aprovado: entra no contrato atualizado, no cronograma e no Toggl.">${Object.entries(ADT_ST).map(([k,v])=>`<option value="${k}" ${(ad.status||"proposto")===k?"selected":""}>${v}</option>`).join("")}</select>`:"";
+    const adtMeta=ad?`<div class="adt-meta"><label>Solicitação do cliente<input data-d="${di}" data-adtm="1" value="${esc(ad.motivo||"")}" placeholder="O que foi pedido, por quem e quando"></label>
+        <span class="muted">${ad.criado?`pedido em ${fmtD(ad.criado)}`:""}${ad.aprov?` · aprovado por <b>${esc(ad.aprov.nome)}</b> em ${new Date(ad.aprov.em).toLocaleDateString("pt-BR")}${ad.aprov.canal?` (${esc(ad.aprov.canal)})`:""}`:""}</span>
+        <button class="btn sm noprint" data-adtdoc="${di}">Termo do aditivo</button></div>`:"";
+    return `<div class="card dem ${disc?"disc":""}${ad?" adt":""}${adtAberto(d)?" adt-ab":""}${ad&&ad.status==="recusado"?" adt-rec":""}">
       <div class="dem-h">
         <button class="x noprint drec" data-drec="${di}" title="${d.recolhida?"Expandir processos e modelos":"Recolher processos e modelos"}">${d.recolhida?"▸":"▾"}</button>
         <input class="nome" value="${esc(d.nome)}" data-d="${di}" data-dk="nome">
-        <select data-d="${di}" data-dk="status" style="width:auto">
+        ${ad?adtHead:`<select data-d="${di}" data-dk="status" style="width:auto">
           <option value="estimar" ${!disc?"selected":""}>Estimar</option>
           <option value="discussao" ${disc?"selected":""}>Em discussão (não soma)</option>
-        </select>
+        </select>`}
         <select data-d="${di}" data-dk="andamento" class="and and-${d.andamento||"nao_iniciada"}" title="Status de andamento">${ANDAMENTO.map(([k,l])=>`<option value="${k}" ${(d.andamento||"nao_iniciada")===k?"selected":""}>${l}</option>`).join("")}</select>
         <span class="pill">${hm(r.porDem[di])}</span>
         <button class="btn sm noprint" data-dign="${di}" title="Tirar dos totais, Toggl e Zoho sem excluir">Ignorar</button>
@@ -1197,8 +1234,9 @@ function renderEstCorpo(){
       <div class="dem-meta">
         <label class="so-int">Risco<select data-d="${di}" data-dk="risco">${db.cfg.riscos.map(x=>`<option value="${esc(x.id)}" ${riscoDe(d).id===x.id?"selected":""}>${esc(x.nome)} · ${num(x.pct)}%</option>`).join("")}</select></label>
         <label class="so-int ${perfilProprio(d)?"pf-ovr":""}" title="${perfilProprio(d)?"Perfil próprio desta demanda (exceção)":"Segue o perfil da estimativa"}">${perfilProprio(d)?"Perfil próprio":"Perfil"}<select data-d="${di}" data-dk="perfil"><option value="">Da estimativa · ${esc(perfilEst().nome)}</option>${db.cfg.perfis.filter(x=>x.id!==perfilEst().id).map(x=>`<option value="${esc(x.id)}" ${perfilProprio(d)&&d.perfil===x.id?"selected":""}>${optPerfil(x)}</option>`).join("")}</select></label>${perfilProprio(d)&&respDe(perfilDe(d))?`<span class="muted pf-resp so-int">responsável: <b>${esc(respDe(perfilDe(d)))}</b></span>`:""}
-        ${contaDem(d)&&r.porDemVal[di].valor?`<span class="muted so-int">valor <b>${brl(r.porDemVal[di].valor)}</b> · margem <b class="${r.porDemVal[di].margem<(+db.cfg.margemAlvo||0)?"diff up":"diff down"}">${num(r.porDemVal[di].margem,0)}%</b></span>`:""}
+        ${(contaDem(d)||ad)&&r.porDemVal[di].valor?`<span class="muted ${ad?"":"so-int"}">${ad?"valor do aditivo":"valor"} <b>${brl(r.porDemVal[di].valor)}</b><span class="so-int"> · margem <b class="${r.porDemVal[di].margem<(+db.cfg.margemAlvo||0)?"diff up":"diff down"}">${num(r.porDemVal[di].margem,0)}%</b></span></span>`:""}
       </div>
+      ${adtMeta}
       ${painelTextos(d,di)}
       ${d.recolhida?"":`${d.linhas.length?`<div class="tbl"><table>
         <thead><tr><th>Cód.</th><th>Atividade</th><th>Unid.</th><th class="n">Qtd.</th><th class="n">Tempo ou valor / unid.</th><th class="n">Total</th><th class="n noprint so-int">Real</th><th class="noprint"></th></tr></thead>
@@ -1214,7 +1252,7 @@ function renderEstCorpo(){
         ${d.linhas.length?`<button class="btn" data-dmod="${di}" title="Guardar esta demanda como modelo reutilizável">Salvar como modelo</button>`:""}
       </div>
       `}
-      <div class="sub"><span class="muted">${d.recolhida?`<button class="btn sm noprint" data-drec="${di}">▸ Mostrar ${d.linhas.length} linha${d.linhas.length===1?"":"s"}${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}</button>`:`${d.linhas.length} linhas${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}`}</span><span>Subtotal <b>${hm(r.porDem[di])}</b> (${hrs(r.porDem[di])})${disc?' <span class="pill w">não contabilizada</span>':""}</span></div>
+      <div class="sub"><span class="muted">${d.recolhida?`<button class="btn sm noprint" data-drec="${di}">▸ Mostrar ${d.linhas.length} linha${d.linhas.length===1?"":"s"}${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}</button>`:`${d.linhas.length} linhas${(d.blocos||[]).length?` · ${(d.blocos||[]).length} modelo${(d.blocos||[]).length>1?"s":""}`:""}`}</span><span>${d.realSemPasso?`<span class="so-int muted" title="Lançamentos do Toggl desta demanda sem passo reconhecido">real sem passo <b>${hm(d.realSemPasso)}</b> · </span>`:""}${d.linhas.some(temReal)?`<span class="so-int muted">real <b>${hm(d.linhas.reduce((x,l)=>x+(temReal(l)?+l.real:0),0)+(+d.realSemPasso||0))}</b> · </span>`:""}Subtotal <b>${hm(r.porDem[di])}</b> (${hrs(r.porDem[di])})${disc?' <span class="pill w">não contabilizada</span>':""}</span></div>
     </div>`;
   }).join("")||'<div class="card empty">Nenhuma demanda. Crie uma, importe um XMind ou carregue o exemplo.</div>';
   if(est.demandas.length>1){const tod=est.demandas.every(d=>d.recolhida);
@@ -1223,8 +1261,8 @@ function renderEstCorpo(){
   if(nIgn) $("#demList").insertAdjacentHTML("afterbegin",`<div class="ignbar noprint"><span class="muted">${nIgn} demanda${nIgn>1?"s":""} ignorada${nIgn>1?"s":""} (fora dos totais)</span><button class="btn sm" data-mostraign="1">${mostrarIgn?"Ocultar ignoradas":"Mostrar ignoradas"}</button></div>`);
 
   if(est.status==="fechada"){
-    $("#demList").querySelectorAll("input,select,textarea,button").forEach(el=>{if(el.dataset.k!=="real"&&el.dataset.dk!=="andamento"&&!el.dataset.mostraign&&el.dataset.drec===undefined&&el.dataset.dtxt===undefined&&el.dataset.recall===undefined&&el.dataset.txtall===undefined) el.disabled=true});
-    $("#demList").querySelectorAll(".addrow").forEach(el=>el.style.display="none");
+    $("#demList").querySelectorAll("input,select,textarea,button").forEach(el=>{if(el.closest(".adt-ab")||el.dataset.adts!==undefined||el.dataset.adtdoc!==undefined) return; if(el.dataset.k!=="real"&&el.dataset.dk!=="andamento"&&!el.dataset.mostraign&&el.dataset.drec===undefined&&el.dataset.dtxt===undefined&&el.dataset.recall===undefined&&el.dataset.txtall===undefined) el.disabled=true});
+    $("#demList").querySelectorAll(".addrow").forEach(el=>{if(!el.closest(".adt-ab")) el.style.display="none"});
   }
   const c=db.cfg;
   {const cb=$("#comBox"), k=est.id+"|"+est.status; if(cb){if(!cb.querySelector(".cmf")||cb.dataset.k!==k){cb.innerHTML=comercialForm();cb.dataset.k=k} else syncComercialForms()}}
@@ -1243,11 +1281,16 @@ function renderEstCorpo(){
     ${abaixo?`<p class="msg err" style="margin:8px 0 0">Margem abaixo do alvo de ${num(alvo,0)}%. Preço médio mínimo para o alvo: <b>${brl(r.precoMinAlvo)}/h</b>.</p>`:""}
     ${r.margemRealPct!=null?`<p class="muted" style="margin:8px 0 0">Margem real (linhas com realizado): <b class="${r.margemRealPct<alvo?"diff up":"diff down"}">${num(r.margemRealPct,0)}%</b> — custo real ${brl(r.custoReal)} sobre ${brl(r.valReal)} faturável.</p>`:""}`:"";
   $("#realBox").innerHTML=r.estComReal?`<p class="muted" style="margin:10px 0 0">Calibração: nas linhas com realizado, estimado <b>${hm(r.estComReal)}</b> × real <b>${hm(r.real)}</b> → desvio <b class="${r.real>r.estComReal?"diff up":"diff down"}">${r.real>=r.estComReal?"+":""}${num((r.real/r.estComReal-1)*100,0)}%</b></p>`:"";
+  {const a=r.adt;
+   $("#adtBox").innerHTML=a.aprov.n||a.prop.n?`<hr><h3 style="margin-bottom:6px">Aditivos de escopo</h3><div class="mgrid">
+      <div><span>Aprovados (${a.aprov.n})</span><b>+${hrs(a.aprov.h)} · ${brl(a.aprov.valor)}</b></div>
+      <div><span>Propostos (${a.prop.n})</span><b>${hrs(a.prop.h)} · ${brl(a.prop.valor)}</b></div></div>
+      <p class="muted" style="margin:8px 0 0">Contrato original ${brl(r.final)} → <b>contrato atualizado ${brl(r.contratoAtual)}</b>${r.total?` · aditivos = <b>${num(a.aprov.h/r.total*100,0)}%</b> das horas contratadas`:""}.${a.aprov.valor?`<span class="so-int"> Margem dos aditivos aprovados: <b>${num((a.aprov.valor-a.aprov.custo)/a.aprov.valor*100,0)}%</b>.</span>`:""}</p>`:""}
   const bars=(arr)=>{const mx=Math.max(1,...arr.map(a=>a[1]));return arr.map(([k,v,x])=>`<div class="bar"><span title="${esc(k)}">${esc(k)}</span><i style="width:${v/mx*100}%;${x?"opacity:.35":""}"></i><span class="n" style="text-align:right">${hrs(v)}</span></div>`).join("")};
   $("#barsDem").innerHTML=bars(est.demandas.map((d,i)=>[d.nome,r.porDem[i],!contaDem(d)]).filter((a,i)=>a[1]>0&&!est.demandas[i].ignorada));
   $("#andBox").innerHTML=r.base?ANDAMENTO.filter(([k])=>r.porAnd[k]).map(([k,l])=>`<div class="bar"><span><span class="and and-${k}">${esc(l)}</span></span><i style="width:${r.porAnd[k]/r.base*100}%"></i><span class="n" style="text-align:right">${num(r.porAnd[k]/r.base*100,0)}%</span></div>`).join(""):"";
   $("#barsFase").innerHTML=bars(Object.entries(r.porFase).sort((a,b)=>b[1]-a[1]));
-  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (risco de cada demanda${c.gest?` + ${c.gest}% gestão`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.`:"";
+  $("#memo").textContent=r.base?`Memória: ${hrs(r.base)} estimadas + ${hrs(r.res)} de reservas (risco de cada demanda${c.gest?` + ${c.gest}% gestão`:""}) = ${hrs(r.total)} ÷ (${c.hdia} h/dia × ${c.equipe} pessoa${c.equipe>1?"s":""}). Valor pelo perfil da estimativa (${perfilEst().nome})${est.demandas.some(d=>perfilProprio(d))?", com exceções por demanda":""}.${r.ganhoCurva>=30?` A curva de aprendizagem já reduziu ${hrs(r.ganhoCurva)} nos itens repetidos.`:""}`:"";
 }
 
 const dl=$("#demList");
@@ -1261,6 +1304,8 @@ dl.addEventListener("change",e=>{
     const sp=t.closest(".card").querySelector(".dtxt-bt"); if(sp) sp.innerHTML=`▾ Descrição e observações${tem.length?` <span class="dtxt-tem">${tem.join(" · ")}</span>`:""}`;
     return;
   }
+  if(t.dataset.adtm!==undefined){d.aditivo.motivo=t.value.trim();persist();return}
+  if(t.dataset.adts!==undefined){statusAditivo(d,t.value);return}
   if(t.dataset.dk==="perfil"){if(!t.value||t.value===perfilEst().id) delete d.perfil; else d.perfil=t.value}
   else if(t.dataset.dk){d[t.dataset.dk]=t.value}
   else if(t.dataset.k){
@@ -1284,6 +1329,60 @@ dl.addEventListener("change",e=>{
   else return;
   persist(); renderEst();
 });
+/* ================= ADITIVOS DE ESCOPO ================= */
+async function statusAditivo(d,v){
+  const a=d.aditivo, ant=a.status||"proposto";
+  if(v===ant) return;
+  if(v==="aprovado"){
+    if(!d.linhas.length){uiAlert("Inclua os processos do aditivo antes de aprovar: o valor e as horas saem deles.");renderEst();return}
+    const nome=(await uiPrompt(`Quem aprovou o aditivo nº ${a.n} (nome do cliente)?`,(est.aprovacao&&est.aprovacao.nome)||"")||"").trim(); if(!nome){renderEst();return}
+    const canal=((await uiPrompt("Por onde (WhatsApp, e-mail, termo assinado…)?","WhatsApp"))||"").trim();
+    if(est.status==="fechada") d.linhas.forEach(l=>l.curva=curvaVivo(l));
+    const r=calc(), i=est.demandas.indexOf(d);
+    a.aprov={nome,canal,em:Date.now(),min:Math.round(r.porDem[i]*fatorDem(d)),valor:Math.round(r.porDemVal[i].valor*100)/100};
+  }else if(ant==="aprovado"){
+    if(!await uiConfirm(`Tirar a aprovação do aditivo nº ${a.n}? Ele sai do contrato atualizado, do cronograma e do Toggl.`,{ok:"Tirar aprovação",cancel:"Manter"})){renderEst();return}
+    delete a.aprov; d.linhas.forEach(l=>delete l.curva);
+  }
+  a.status=v; persist(); renderEst(); renderCron(); renderArquivo();
+  if(v==="aprovado") uiAlert(`Aditivo nº ${a.n} aprovado: entra no contrato atualizado, no cronograma e na próxima exportação para o Toggl. Gere o termo para registrar.`);
+}
+function aditivoHTML(d){
+  const e=esc, r=calc(), i=est.demandas.indexOf(d), a=d.aditivo, emp=db.cfg.empresa, cli=(arq.clientes[est.clienteId]||{}).nome||"", ex=d.escopo||{};
+  const h=r.porDem[i]*fatorDem(d), v=r.porDemVal[i].valor, dias=h/60/Math.max(1,(+db.cfg.hdia||6)*(+db.cfg.equipe||1));
+  const outros=r.adt.aprov.valor-(adtAprov(d)?v:0), novoTotal=r.final+outros+v;
+  const itens=d.linhas.map(l=>{const p=proc(l.cod);return `<li>${e(p?p.nome:(l.desc||"Atividade"))}${l.det?` — ${e(l.det)}`:""}${+l.qtd!==1?` <span class="mut">(${nCel(l.qtd)} ${e(p?p.un:(l.un||""))})</span>`:""}</li>`}).join("");
+  const cond=a.cond||`Pagamento de ${brl(v)} na aprovação deste aditivo${comercialDe().forma?`, por ${comercialDe().forma}`:""}.`;
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Termo de aditivo nº ${a.n} — ${e(est.nome)}</title>
+<style>body{font:13px/1.55 system-ui,sans-serif;color:#1d1c1a;margin:0}.pg{max-width:820px;margin:0 auto;padding:32px}
+h1{font-size:21px;margin:0}h2{font-size:14px;margin:18px 0 6px;color:#9a5b1e;text-transform:uppercase;letter-spacing:.04em}.top{border-bottom:2px solid #9a5b1e;padding-bottom:10px;margin-bottom:14px}
+.mut{color:#6b6862}table{width:100%;border-collapse:collapse;margin-top:6px}td{padding:6px 8px;border-bottom:1px solid #eee}td.n{text-align:right;white-space:nowrap}tr.t td{font-weight:700;border-top:2px solid #1d1c1a}
+ul{margin:4px 0 0 18px;padding:0}.ass{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:56px}.ass div{border-top:1px solid #1d1c1a;padding-top:6px;text-align:center}
+.ok{background:#eef6f0;border-radius:6px;padding:8px 10px;margin-top:14px}@media print{.pg{padding:0}}</style></head><body><div class="pg">
+<div class="top"><h1>Termo de aditivo de escopo nº ${a.n}</h1><div class="mut">${e(cli)}${cli?" · ":""}${e(est.nome)} v${est.versao||1}${est.fechadaEm?` · contrato de ${new Date(est.fechadaEm).toLocaleDateString("pt-BR")}`:""} · ${e(emp.nome||"")}</div></div>
+<p>Este termo registra uma solicitação feita depois da aprovação do escopo original. O escopo, os valores e as condições do contrato original continuam valendo; este aditivo acrescenta somente o que está descrito abaixo.</p>
+<h2>Solicitação</h2><p>${e(a.motivo||d.nome)}${a.criado?` <span class="mut">(pedido em ${fmtD(a.criado)})</span>`:""}</p>
+${ex.briefing?`<h2>O que será entregue</h2><p>${e(ex.briefing).replace(/\n/g,"<br>")}</p>`:""}
+${itens?`<h2>Atividades</h2><ul>${itens}</ul>`:""}
+${ex.criterios?`<h2>Critérios de aceite</h2><p>${e(ex.criterios).replace(/\n/g,"<br>")}</p>`:""}
+<h2>Investimento e prazo</h2>
+<table><tr><td>Contrato original</td><td class="n">${brl(r.final)}</td></tr>${outros?`<tr><td>Aditivos aprovados anteriormente</td><td class="n">${brl(outros)}</td></tr>`:""}
+<tr><td><b>Este aditivo</b> · ${hrs(h)} · impacto estimado de ${num(Math.ceil(dias*10)/10)} ${dias>1?"dias úteis":"dia útil"} no prazo</td><td class="n"><b>${brl(v)}</b></td></tr>
+<tr class="t"><td>Contrato atualizado</td><td class="n">${brl(novoTotal)}</td></tr></table>
+<p style="margin-top:10px"><b>Condições de pagamento:</b> ${e(cond)}</p>
+${a.aprov?`<div class="ok">Aprovado por <b>${e(a.aprov.nome)}</b> em ${new Date(a.aprov.em).toLocaleString("pt-BR")}${a.aprov.canal?` via ${e(a.aprov.canal)}`:""}.</div>`:""}
+<div class="ass"><div>${e(cli||"Contratante")}<div class="mut">Contratante</div></div><div>${e(emp.assinatura||emp.nome||"Contratada")}<div class="mut">${e(emp.nome||"Contratada")}</div></div></div>
+<p class="mut" style="margin-top:28px;text-align:center">${new Date().toLocaleDateString("pt-BR")}</p></div></body></html>`;
+}
+function termoAditivo(d){
+  const a=d.aditivo, nomeArq=()=>`Aditivo ${a.n} - ${(arq.clientes[est.clienteId]||{}).nome||""} - ${est.nome}.html`;
+  abrirModal(`Termo do aditivo nº ${a.n}`,`<label>Condições de pagamento <span class="muted">· vazio = pagamento integral na aprovação</span><input id="adtCond" value="${esc(a.cond||"")}" placeholder="Ex.: 50% na aprovação e 50% na entrega, por PIX"></label>
+    <iframe id="adtPrev" title="Pré-visualização" style="width:100%;height:62vh;border:1px solid var(--line);border-radius:8px;background:#fff;margin-top:8px"></iframe>`,
+    [{label:"Imprimir / Salvar PDF",pri:true,fn:()=>imprimirDoc($("#adtPrev"),aditivoHTML(d),nomeArq())},
+     {label:"Baixar (.html)",fn:()=>download(aditivoHTML(d),nomeArq(),"text/html")}]);
+  const pv=()=>{$("#adtPrev").srcdoc=aditivoHTML(d)}; pv();
+  $("#adtCond").addEventListener("change",e=>{const v=e.target.value.trim(); if(v) a.cond=v; else delete a.cond; persist(); pv()});
+}
 // Modelo na estimativa = bloco: as linhas guardam a quantidade de 1 unidade (qb) e a quantidade do bloco multiplica todas
 const blocoDe=(d,id)=>(d.blocos||[]).find(b=>b.id===id);
 function qtdBloco(d,b,v){b.qtd=Math.max(0,Math.round((+v||0)*100)/100); d.linhas.forEach(l=>{if(l.blk===b.id) l.qtd=Math.round((l.qb??l.qtd)*b.qtd*100)/100})}
@@ -1452,6 +1551,8 @@ dl.addEventListener("click",async e=>{
     const [di,li]=ds.dell.split(":").map(Number), d=est.demandas[di], l=d.linhas.splice(li,1)[0];
     if(l&&l.blk&&!d.linhas.some(x=>x.blk===l.blk)) tirarBloco(d,l.blk,false);
     persist(); renderEst();
+  }else if(ds.adtdoc!==undefined){
+    termoAditivo(est.demandas[+ds.adtdoc]);
   }else if(ds.drec!==undefined){
     const d=est.demandas[+ds.drec]; d.recolhida=!d.recolhida; persist(); renderEst();
   }else if(ds.dtxt!==undefined){
@@ -1511,7 +1612,7 @@ function estimativaHTML(opc={}){
     return `<tr><td>${p?e(p.cod):"avulso"}</td><td>${e(p?p.nome:(l.desc||""))}${l.det?`<div class="det">${e(l.det)}</div>`:""}</td><td class="n">${nCel(l.qtd)} ${e(p?p.un:(l.un||""))}</td>
       <td class="n">${val?brl(valorUnit(l)):fmtT(l.min,md?md.sigla:"min")}</td><td class="n">${val?brl(lineValor(l)):hm(lineMin(l))}</td></tr>`};
   const corpo=dems.map(({d,i})=>{const ex=d.escopo||{}, v=r.porDemVal[i];
-    return `<section><div class="dh"><h3>${e(d.nome)}</h3><span>${hm(r.porDem[i])}${contaDem(d)&&v.valor?` · ${brl(v.valor)}`:""}${d.status==="discussao"?" · em discussão (não soma)":""}</span></div>
+    return `<section><div class="dh"><h3>${e(d.nome)}</h3><span>${hm(r.porDem[i])}${contaDem(d)&&v.valor?` · ${brl(v.valor)}`:""}${d.aditivo?` · aditivo nº ${d.aditivo.n} (${(ADT_ST[d.aditivo.status]||"Proposto").toLowerCase()})${v.valor?` · ${brl(v.valor)}`:""}`:""}${d.status==="discussao"?" · em discussão (não soma)":""}</span></div>
       ${ex.briefing?`<p>${e(ex.briefing).replace(/\n/g,"<br>")}</p>`:""}${ex.criterios?`<p class="mut"><b>Critérios de aceite:</b> ${e(ex.criterios)}</p>`:""}${interno&&d.obs?`<p class="mut"><b>Obs. interna:</b> ${e(d.obs)}</p>`:""}
       ${d.linhas.length?`<table><thead><tr><th>Cód.</th><th>Atividade</th><th class="n">Qtd.</th><th class="n">Tempo/valor unid.</th><th class="n">Total</th></tr></thead><tbody>${d.linhas.map(lin).join("")}</tbody></table>`:""}</section>`}).join("");
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Estimativa — ${e(est.nome)}</title>
@@ -1692,7 +1793,7 @@ function renderProc(){
         <td><input value="${esc(p.nome)}" data-i="${i}" data-k="nome">${p.desc?`<div class="diff" title="${esc(p.desc)}">${esc(p.desc.split("\n")[0].slice(0,110))}</div>`:""}${tagsDe(p).length?`<div class="tags">${tagsDe(p).map(t=>pillTag(t,`data-tagp="${esc(norm(t))}"`)).join("")}</div>`:""}</td>
         <td><input value="${esc(p.un)}" data-i="${i}" data-k="un" list="dlUnidades"></td>
         <td class="n">${celNM(p.min,p.valor,tUnDe(p),`data-i="${i}" data-k="tcel"`)}${descRegra(medida(tUnDe(p)))?`<div class="muted" style="font-size:11px" title="Regra da unidade de medida (Parâmetros)">${esc(descRegra(medida(tUnDe(p))))}</div>`:""}</td>
-        <td><span class="pill ${p.fonte==="H"?"h":"w"}">${p.fonte==="H"?"Histórico":"Manual"}</span></td>
+        <td><span class="pill ${p.fonte==="H"?"h":"w"}">${p.fonte==="H"?"Histórico":"Manual"}</span>${p.curva!=null&&+p.curva<100?` <span class="pill" title="Curva de aprendizagem: cada vez que a quantidade dobra, o tempo por unidade cai para ${num(+p.curva)}%">curva ${num(+p.curva)}%</span>`:""}</td>
         <td class="acts"><button class="x" data-ped="${i}" title="Editar tudo">✎</button><button class="x" data-ptag="${i}" title="Etiquetas">🏷</button><button class="x" data-pdup="${i}" title="Duplicar">⧉</button><button class="x" data-pcm="${i}" title="Copiar ou mover (outro grupo, fase, catálogo ou para um modelo)">⇄</button><button class="x" data-pmv="${i}" data-dir="-1" title="Subir">↑</button><button class="x" data-pmv="${i}" data-dir="1" title="Descer">↓</button><button class="x" data-pdel="${i}" title="Excluir">×</button></td></tr>`).join("");
     });
   });
@@ -1766,7 +1867,9 @@ function editarProc(i,novo=false,aoSalvar=null){
       <label style="flex:1;min-width:130px">Unidade de contagem<input id="peUn" value="${esc(p.un)}" list="dlUnidades" placeholder="ex.: entidade, módulo, m², visita"></label>
       <label>Tempo ou valor por unidade<span class="tval"><input id="peMin" class="tcel" value="${numMed(p.min,p.valor,tUnDe(p))}" title="Número; aceita também 30m, 1,5h, 1h30, 0,5d, 2pct10, R$ 1.500"><select id="peTu">${optsMed(tUnDe(p))}</select></span></label>
       <label>Fonte<select id="peFonte"><option value="H" ${p.fonte==="H"?"selected":""}>Histórico</option><option value="M" ${p.fonte!=="H"?"selected":""}>Manual</option></select></label>
+      <label title="Curva de aprendizagem: cada vez que a quantidade dobra, o tempo por unidade cai para este percentual. Vazio = padrão de Parâmetros; 100 = sem curva.">Curva (%)<input id="peCurva" type="number" min="50" max="100" step="1" value="${p.curva??""}" placeholder="${num(+db.cfg.curva||100)} (padrão)" style="width:110px"></label>
     </div>
+    <div class="cod-sug" id="peCurvaInfo"></div>
     <label style="margin-top:10px">Etiquetas <span class="muted">· separe por vírgula (ex.: correr, alumínio, P&D)</span><input id="peTags" list="peTagsL" value="${esc(tagsDe(p).join(", "))}" autocomplete="off"></label>
     <datalist id="peTagsL">${[...new Set(db.processos.flatMap(tagsDe))].map(t=>`<option value="${esc(t)}">`).join("")}</datalist>
     <label style="margin-top:10px">Como executar / passo a passo (editor do Catalog, telas, critérios de pronto)<textarea id="peDesc" style="min-height:120px" placeholder="Ex.: Editor de Módulos › grupo › Novo módulo › aba Dimensionamento… Critério de pronto: inserido no ambiente sem erro, orçamento conferido.">${esc(p.desc||"")}</textarea></label>
@@ -1782,6 +1885,7 @@ function editarProc(i,novo=false,aoSalvar=null){
       Object.assign(p,{cod,fase:$("#peFase").value.trim()||"Cadastros",grupo:$("#peGrupo").value.trim(),nome:$("#peNome").value.trim()||"Processo",
         un:$("#peUn").value.trim()||"unid.",tUn:tempoEd().u,min:tempoEd().valor!=null?0:Math.round(tempoEd().min*1000)/1000,...(tempoEd().valor!=null?{valor:tempoEd().valor}:{}),fonte:$("#peFonte").value,desc:$("#peDesc").value.trim(),
         alias:$("#peAlias").value.split(/\n|;/).map(x=>x.trim()).filter(Boolean)}); setTags(p,$("#peTags").value);
+      {const cv=$("#peCurva").value.trim(); if(cv==="") delete p.curva; else p.curva=Math.min(100,Math.max(50,+cv||100))}
       fecharModal(); if(aoSalvar) aoSalvar(p); persist(); render();
     }},
    {label:"Duplicar",fn:()=>{fecharModal();duplicarProc(db.processos.indexOf(p))}},
@@ -1799,6 +1903,11 @@ function editarProc(i,novo=false,aoSalvar=null){
   $("#peMin").addEventListener("input",mostraRegra);
   $("#peMin").addEventListener("change",()=>{const r=lerTempo($("#peMin").value,$("#peTu").value,null); if(r){$("#peTu").value=r.u;$("#peMin").value=r.valor!=null?nCel(r.valor):nCel(emUn(r.min,r.u))} mostraRegra()});
   $("#peTu").addEventListener("change",mostraRegra); mostraRegra();
+  const mostraCurva=()=>{const v=$("#peCurva").value.trim(), c=Math.min(100,Math.max(50,+(v===""?db.cfg.curva:v)||100)), te=tempoEd();
+    if(c>=100||te.valor!=null){$("#peCurvaInfo").innerHTML=`<span class="muted">Sem curva de aprendizagem: 10 unidades = 10 × o tempo por unidade.</span>`;return}
+    const ex=[2,5,10,20].map(q=>`${q} un. = ${hm(qtdCurva(q,c)*te.min)} <span class="muted">(sem curva ${hm(q*te.min)})</span>`).join(" · ");
+    $("#peCurvaInfo").innerHTML=`<span>Curva ${num(c)}%${v===""?" (padrão)":""}: ${ex}</span>`};
+  ["input","change"].forEach(ev=>{$("#peCurva").addEventListener(ev,mostraCurva);$("#peMin").addEventListener(ev,mostraCurva)}); mostraCurva();
   let manual=!novo;
   const sugere=()=>{
     const f=$("#peFase").value.trim()||"Cadastros", g=$("#peGrupo").value.trim(), sg=codigoLivre(f,g,p), atual=$("#peCod").value.trim().toUpperCase();
@@ -1933,10 +2042,10 @@ function novaEstimativa(clienteId,base){
 }
 function abrirEstimativa(id){
   const e=arq.estimativas[id]; if(!e) return;
-  est=clone(e); arqCliSel=est.clienteId; save(K_EST,est); renderEst(); renderArquivo();
+  est=clone(e); fixarCurva(est); arqCliSel=est.clienteId; save(K_EST,est); renderEst(); renderArquivo();
   window.scrollTo({top:0,behavior:"smooth"});
 }
-const limparExecucao=demandas=>clone(demandas).map(d=>({...d,toggl:undefined,linhas:d.linhas.map(l=>{const {real,toggl,path,...x}=l;return x})}));
+const limparExecucao=demandas=>clone(demandas).map(d=>{const {realSemPasso,...dd}=d;return {...dd,toggl:undefined,linhas:d.linhas.map(l=>{const {real,toggl,path,curva,...x}=l;return x})}});
 function renderArquivo(){
   const clis=Object.values(arq.clientes).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
   if(!arqCliSel||!arq.clientes[arqCliSel]) arqCliSel=est.clienteId&&arq.clientes[est.clienteId]?est.clienteId:(clis[0]||{}).id;
@@ -1962,7 +2071,7 @@ function novaVersao(id){
   if(id===est.id) persist();
   const fam=src.familia||src.id, v=Math.max(...Object.values(arq.estimativas).filter(e=>(e.familia||e.id)===fam).map(e=>e.versao||1))+1;
   const t=Date.now(), nid=uid();
-  arq.estimativas[nid]={...clone(src),id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
+  arq.estimativas[nid]={...clone(src),curvaFix:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
   Sync.est(nid); save(K_ARQ,arq); abrirEstimativa(nid);
 }
 $("#arqCli").onchange=e=>{arqCliSel=e.target.value;renderArquivo()};
@@ -2011,10 +2120,19 @@ $("#estBar").addEventListener("click",async e=>{
   if(id==="btnFechar"){
     if(!est.demandas.some(d=>d.linhas.length)){uiAlert("A estimativa não tem linhas.");return}
     if(!await uiConfirm("Fechar a estimativa? Ela fica travada para edição (a coluna Real continua editável) e libera Toggl e Zoho Invoice. Para mudar depois: Reabrir ou Nova versão.")) return;
+    est.demandas.forEach(d=>d.linhas.forEach(l=>l.curva=curvaVivo(l))); est.curvaFix=1;
     est.status="fechada"; est.fechadaEm=Date.now(); persist(); renderEst();
   }else if(id==="btnReabrir"){
     if(!await uiConfirm("Reabrir para edição? Se ela já foi enviada ao cliente, prefira “Nova versão” para manter o histórico.")) return;
+    est.demandas.forEach(d=>d.linhas.forEach(l=>delete l.curva)); delete est.curvaFix;
     est.status="rascunho"; est.fechadaEm=null; persist(); renderEst();
+  }else if(id==="btnAditivo"){
+    const n=Math.max(0,...est.demandas.map(d=>d.aditivo?+d.aditivo.n||0:0))+1;
+    const motivo=await uiPrompt(`Aditivo nº ${n}: o que o cliente pediu?`,""); if(motivo===null) return;
+    const m=String(motivo).trim();
+    est.demandas.push({id:uid(),nome:`Aditivo ${n} · ${m||"nova solicitação"}`.slice(0,120),status:"estimar",obs:"",linhas:[],aditivo:{n,status:"proposto",criado:hoje(),motivo:m}});
+    persist(); renderEst();
+    const cb=document.querySelectorAll('#demList .combo[data-cb="p"] input'); if(cb.length) cb[cb.length-1].focus();
   }else if(id==="btnNovaVersao") novaVersao(est.id);
   else if(id==="btnAprov"){
     if(est.aprovacao){
@@ -2027,7 +2145,7 @@ $("#estBar").addEventListener("click",async e=>{
   }
   else if(id==="btnSalvarTpl"){
     const nome=(await uiPrompt("Nome do template:",est.nome)||"").trim(); if(!nome) return;
-    db.templates.unshift({id:uid(),nome,demandas:limparExecucao(est.demandas),criadoEm:Date.now(),catalogo:catAtual()});
+    db.templates.unshift({id:uid(),nome,demandas:limparExecucao(est.demandas.filter(d=>!d.aditivo)),criadoEm:Date.now(),catalogo:catAtual()});
     persist(); renderTpl(); renderArquivo(); uiAlert(`Template “${nome}” salvo. Use em Arquivo › “Nova a partir de template…” ou na aba Modelos.`);
   }
 });
@@ -2732,11 +2850,11 @@ const calibrarEstimativaAtual=()=>{
   const acc={};
   est.demandas.forEach(d=>d.linhas.forEach(l=>{
     if(!l.cod||l.real===undefined||l.real===null||l.real===""||!l.qtd) return;
-    const a=acc[l.cod]||(acc[l.cod]={real:0,qtd:0,n:0}); a.real+=+l.real; a.qtd+=+l.qtd; a.n++;
+    const a=acc[l.cod]||(acc[l.cod]={real:0,qtd:0,n:0}); a.real+=+l.real; a.qtd+=qtdCurva(+l.qtd,curvaDe(l)); a.n++;
   }));
   const rows=Object.entries(acc).map(([cod,a])=>({cod,p:proc(cod),min:Math.round(a.real/a.qtd*10)/10,n:a.n})).filter(r=>r.p);
   if(!rows.length){uiAlert("Nenhuma linha com “Real (min)” preenchido na estimativa atual.");return}
-  abrirModal("Calibrar tempos pelo realizado",`<p class="muted">Tempo realizado por unidade = Σ real ÷ Σ quantidade, nas linhas da estimativa atual com realizado preenchido.</p>
+  abrirModal("Calibrar tempos pelo realizado",`<p class="muted">Tempo realizado por unidade = Σ real ÷ Σ quantidade, nas linhas da estimativa atual com realizado preenchido. Com curva de aprendizagem, a quantidade é a equivalente (o tempo calibrado é o da 1ª unidade).</p>
     <div class="tbl"><table><thead><tr><th></th><th>Cód.</th><th>Processo</th><th class="n">Atual</th><th class="n">Realizado</th><th class="n">Desvio</th><th class="n">Linhas</th></tr></thead><tbody>
     ${rows.map((r,i)=>{const dv=r.p.min?(r.min/r.p.min-1)*100:0;return `<tr><td><input type="checkbox" data-cb="${i}" checked></td><td>${esc(r.cod)}</td><td>${esc(r.p.nome)}</td><td class="n">${num(r.p.min)}</td><td class="n"><b>${num(r.min)}</b></td><td class="n ${dv>0?"diff up":"diff down"}">${dv>0?"+":""}${num(dv,0)}%</td><td class="n">${r.n}</td></tr>`}).join("")}
     </tbody></table></div>`,[{label:"Aplicar",pri:true,fn:()=>{
@@ -2749,7 +2867,7 @@ const calibrarEstimativaAtual=()=>{
 // Cliente = projeto/cliente da estimativa · Projeto = demanda · Task = cada passo (linha), com tempo estimado
 function estruturaToggl(){
   const c=db.cfg, cli=(est.nome||"Estimativa").trim();
-  return est.demandas.filter(d=>contaDem(d)&&d.linhas.length).map(d=>{
+  return est.demandas.filter(d=>contaExec(d)&&d.linhas.length).map(d=>{
     d.toggl=`${cli} · ${d.nome}`.slice(0,255);
     const tasks=d.linhas.map((l,i)=>{
       const p=proc(l.cod), nome=p?p.nome:(l.desc||"Atividade");
@@ -2822,30 +2940,49 @@ ${e.map(p=>`**Projeto: "${p.nome}"** (estimated_hours: ${p.horas})\n${p.tasks.ma
 
 Não invente resultados — reporte exatamente o que a API retornou.`;
 }
+// Realizado do Toggl (relatório Detalhado em CSV). Cada lançamento procura sua demanda e seu passo:
+// projeto = nome gerado pelo EstimaCerto ou que contenha o nome da demanda;
+// passo = task gerada pelo EstimaCerto, número "07." no início da task/descrição ou o código do processo (ex.: MDL-02) na task/descrição.
+// Código repetido em várias linhas divide o tempo na proporção do estimado. Sem passo reconhecido, fica como "real sem passo" da demanda.
+const escRe=x=>String(x).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 function importarTogglCsv(txt){
-  const linhas=txt.replace(/^﻿/,"").split(/\r?\n/).filter(l=>l.trim());
+  const linhas=txt.replace(/^\uFEFF/,"").split(/\r?\n/).filter(l=>l.trim());
+  if(!linhas.length) throw new Error("CSV vazio.");
   const sep=(linhas[0].match(/;/g)||[]).length>(linhas[0].match(/,/g)||[]).length?";":",";
   const split=l=>{const out=[];let cur="",q=false;for(let i=0;i<l.length;i++){const ch=l[i];if(q){if(ch==='"'&&l[i+1]==='"'){cur+='"';i++}else if(ch==='"')q=false;else cur+=ch}else if(ch==='"')q=true;else if(ch===sep){out.push(cur);cur=""}else cur+=ch}out.push(cur);return out};
   const hd=split(linhas[0]).map(norm), col=rx=>hd.findIndex(h=>rx.test(h));
-  const cP=col(/^(project|projeto)$/), cT=col(/^(task|tarefa)$/), cD=col(/^(duration|duracao)$/);
+  const cP=col(/^(project|projeto)$/), cT=col(/^(task|tarefa)$/), cD=col(/^(duration|duracao)$/), cX=col(/^(description|descricao)$/);
   if(cP<0||cD<0) throw new Error("CSV sem colunas Project/Projeto e Duration/Duração. Exporte o relatório Detalhado do Toggl em CSV.");
-  const soma={};
+  const dur=v=>{v=String(v||"").trim(); const d=v.split(":").map(Number); return d.length===3?d[0]*60+d[1]+d[2]/60:d.length===2?d[0]*60+d[1]:(+v.replace(",",".")||0)*60};
+  const dems=est.demandas.filter(d=>!d.ignorada);
+  const acharDem=pj=>{const n=norm(pj); if(!n) return null;
+    return dems.find(d=>d.toggl&&d.toggl===pj)||dems.find(d=>norm(d.nome)===n)||dems.filter(d=>norm(d.nome).length>=4&&n.endsWith(norm(d.nome))).sort((a,b)=>b.nome.length-a.nome.length)[0]||null};
+  const acharLinhas=(d,tk,ds)=>{
+    if(tk){const l=d.linhas.find(x=>x.toggl&&x.toggl===tk); if(l) return [l]}
+    for(const t of [tk,ds]){if(!t) continue;
+      const m=/^\s*(\d{1,3})[.)\-]\s/.exec(t); if(m&&d.linhas[+m[1]-1]) return [d.linhas[+m[1]-1]];
+      const cods=[...new Set(d.linhas.map(x=>x.cod).filter(Boolean))].sort((a,b)=>b.length-a.length);
+      const c=cods.find(c=>new RegExp("(^|[^A-Za-z0-9])"+escRe(c)+"($|[^A-Za-z0-9])","i").test(t)); if(c) return d.linhas.filter(x=>x.cod===c)}
+    return null};
+  const porLinha=new Map(), semPasso=new Map(), fora={}; let nLanc=0, minTot=0;
   linhas.slice(1).forEach(l=>{
-    const c=split(l), d=(c[cD]||"").trim().split(":").map(Number);
-    const min=d.length===3?d[0]*60+d[1]+d[2]/60:(+String(c[cD]).replace(",",".")||0)*60;
-    const k=(c[cP]||"").trim()+"\u0001"+(cT>=0?(c[cT]||"").trim():"");
-    soma[k]=(soma[k]||0)+min;
+    const c=split(l), min=dur(c[cD]); if(!(min>0)) return; nLanc++; minTot+=min;
+    const pj=(c[cP]||"").trim(), tk=cT>=0?(c[cT]||"").trim():"", ds=cX>=0?(c[cX]||"").trim():"";
+    const d=acharDem(pj); if(!d){const k=pj||"(sem projeto)"; fora[k]=(fora[k]||0)+min; return}
+    const ls=acharLinhas(d,tk,ds); if(!ls){semPasso.set(d,(semPasso.get(d)||0)+min); return}
+    const pes=ls.map(x=>Math.max(lineMin(x),1)), tot=pes.reduce((a,b)=>a+b,0);
+    ls.forEach((x,k)=>porLinha.set(x,(porLinha.get(x)||0)+min*pes[k]/tot));
   });
-  let ok=0,semTask=0,semMatch=0;
-  Object.entries(soma).forEach(([k,min])=>{
-    const [pj,tk]=k.split("\u0001");
-    const d=est.demandas.find(x=>x.toggl===pj); if(!d){semMatch++;return}
-    if(!tk){semTask++;return}
-    const l=d.linhas.find(x=>x.toggl===tk); if(!l){semMatch++;return}
-    l.real=Math.round(min); ok++;
-  });
+  const tocadas=new Set([...porLinha.keys()].map(l=>dems.find(d=>d.linhas.includes(l))).concat([...semPasso.keys()]));
+  tocadas.forEach(d=>{delete d.realSemPasso});
+  porLinha.forEach((min,l)=>{l.real=Math.round(min*10)/10});
+  semPasso.forEach((min,d)=>{d.realSemPasso=Math.round(min*10)/10});
   persist(); renderEst();
-  return `${ok} tasks com realizado lançado na coluna Real.${semTask?` ${semTask} lançamentos sem task (só projeto) não puderam ser atribuídos a um passo.`:""}${semMatch?` ${semMatch} projetos/tasks do CSV não correspondem a esta estimativa.`:""}`;
+  const mSem=[...semPasso.values()].reduce((a,b)=>a+b,0), mFora=Object.values(fora).reduce((a,b)=>a+b,0);
+  const foraTxt=Object.entries(fora).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v])=>`${k} (${hm(v)})`).join("; ");
+  return {ok:!!porLinha.size||!!semPasso.size, txt:`${nLanc} lançamentos (${hm(minTot)}): ${porLinha.size} passo${porLinha.size===1?"":"s"} com realizado em ${tocadas.size} demanda${tocadas.size===1?"":"s"}.`
+    +(mSem?` ${hm(mSem)} sem passo reconhecido ficaram como “real sem passo” da demanda (use o código do processo ou o número do passo na descrição do Toggl).`:"")
+    +(mFora?` ${hm(mFora)} de projetos que não são desta estimativa: ${foraTxt}.`:"")};
 }
 $("#btnToggl").onclick=()=>{
   if(!estruturaToggl().length){uiAlert("Nenhuma demanda com linhas para enviar.");return}
@@ -2857,13 +2994,13 @@ $("#btnToggl").onclick=()=>{
     <h3 style="margin:14px 0 6px">2 · Prompt para o Claude (padrão da skill /prompttoggl)</h3>
     <textarea class="code" id="tgPr" readonly style="min-height:160px"></textarea><div class="row" style="margin-top:6px"><button class="btn" data-copy="tgPr">Copiar prompt</button></div>
     <h3 style="margin:14px 0 6px">3 · Trazer o realizado de volta</h3>
-    <p class="muted" style="margin:0 0 6px">No Toggl: Relatórios › Detalhado › Exportar CSV. Importe aqui: as horas de cada task entram na coluna <b>Real (min)</b> da linha correspondente, e o banco pode ser calibrado.</p>
+    <p class="muted" style="margin:0 0 6px">No Toggl: Relatórios › Detalhado › Exportar CSV. Importe aqui: as horas de cada task entram na coluna <b>Real</b> da linha correspondente, e o banco pode ser calibrado (aba Calibração). Se a equipe lançar sem task, basta pôr na descrição o <b>código do processo</b> (ex.: MDL-02) ou o <b>número do passo</b> (ex.: “07. …”) — o EstimaCerto reconhece. Código repetido em várias linhas divide o tempo pelo estimado. Reimportar substitui o realizado dos passos que vierem no arquivo.</p>
     <button class="btn" id="tgCsv">Importar CSV do Toggl</button><div id="tgMsg"></div>`;
   abrirModal("Integração Toggl Track",corpo);
   const gerar=()=>{const tk=$("#tgTok").value.trim();$("#tgPs").value=scriptToggl(tk);$("#tgPr").value=promptToggl(tk)};
   gerar(); $("#tgGen").onclick=gerar;
   $("#mBody").querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{await copiar(b.dataset.copy);b.textContent="Copiado ✓";setTimeout(()=>b.textContent=b.dataset.copy==="tgPs"?"Copiar script":"Copiar prompt",1500)});
-  $("#tgCsv").onclick=()=>pickFile(".csv",async f=>{$("#tgMsg").innerHTML=`<div class="msg ok">${esc(importarTogglCsv(await f.text()))}</div>`});
+  $("#tgCsv").onclick=()=>pickFile(".csv",async f=>{const r=importarTogglCsv(await f.text());$("#tgMsg").innerHTML=`<div class="msg ${r.ok?"ok":"err"}">${esc(r.txt)}</div>`});
 };
 
 /* ================= ZOHO INVOICE ================= */
@@ -2967,7 +3104,7 @@ $("#btnZoho").onclick=async()=>{
 };
 
 /* ================= PARÂMETROS ================= */
-const CFG={cMargem:"margemAlvo",cHdia:"hdia",cEquipe:"equipe",cGest:"gest",cOti:"oti",cPes:"pes"};
+const CFG={cMargem:"margemAlvo",cHdia:"hdia",cEquipe:"equipe",cGest:"gest",cOti:"oti",cPes:"pes",cCurva:"curva"};
 const EMP={eNome:"nome",eAss:"assinatura",eCargo:"cargo",eCont:"contato",eMantra:"mantra",eMail:"email",eZap:"whatsapp"};
 Object.entries(EMP).forEach(([id,k])=>$("#"+id).addEventListener("change",e=>{db.cfg.empresa[k]=e.target.value.trim();persist()}));
 $("#eFer").addEventListener("change",e=>{
@@ -3084,7 +3221,7 @@ function cronograma(e=est,eqForc){
   const c=db.cfg, hd=Math.max(1,+c.hdia||6), eq=Math.max(1,eqForc||+c.equipe||1), ini=proxUtil(inicioDe(e));
   const pessoas=Array(eq).fill(0), itens=[], ordemF=fases(), hDe=dt=>uteisEntre(ini,proxUtil(dt))*hd;
   ordemCron(e).forEach(({d,di})=>{
-    if(!contaDem(d)||!d.linhas.length) return;
+    if(!contaExec(d)||!d.linhas.length) return;
     const f=fatorDem(d), porF={}, ag=d.agenda||{}, pular=ag.pular||[], hx=ag.horas||{}, gap=ag.espera||{};
     d.linhas.forEach(l=>{const fa=lineFase(l);porF[fa]=(porF[fa]||0)+lineMin(l)/60*f});
     Object.keys(hx).forEach(fa=>{if(porF[fa]!==undefined&&hx[fa]!==""&&hx[fa]!=null) porF[fa]=Math.max(0,+hx[fa]||0)});
@@ -3721,7 +3858,7 @@ function zpErro(e){
 }
 $("#btnZProj").onclick=async()=>{
   zpMcp=(window.claude&&window.claude.use)?await window.claude.use("mcp").catch(()=>null):null;
-  const cr=cronograma(), dems=est.demandas.filter(d=>contaDem(d)&&d.linhas.length);
+  const cr=cronograma(), dems=est.demandas.filter(d=>contaExec(d)&&d.linhas.length);
   const cli=(arq.clientes[est.clienteId]||{}).nome||"", nomeProj=`${cli} · ${est.nome} v${est.versao||1}`.slice(0,200);
   const nT=dems.reduce((s,d)=>s+d.linhas.length,0);
   if(!zpMcp){
@@ -3880,7 +4017,7 @@ function renderCal(){
       const em=lineMin(l), r=+l.real; sEst+=em; sReal+=r; sAbs+=Math.abs(r-em); nLin++; estsCom.add(e.id); dEst+=em; dReal+=r;
       if(!l.cod) return;
       const a=porCod[l.cod]||(porCod[l.cod]={cod:l.cod,linhas:0,ests:new Set(),qtd:0,est:0,real:0,xs:[]});
-      a.linhas++; a.ests.add(e.id); a.qtd+=+l.qtd; a.est+=em; a.real+=r; a.xs.push(r/(+l.qtd));
+      const qe=qtdCurva(+l.qtd,curvaDe(l)); a.linhas++; a.ests.add(e.id); a.qtd+=qe; a.est+=em; a.real+=r; a.xs.push(r/qe);
     });
     if(dEst){const k=riscoDe(d).id, b=porRisco[k]||(porRisco[k]={est:0,real:0,dems:0}); b.est+=dEst; b.real+=dReal; b.dems++}
   }));
@@ -3894,17 +4031,33 @@ function renderCal(){
   }).filter(r=>r.p).sort((a,b)=>Math.abs(b.desv)*b.linhas-Math.abs(a.desv)*a.linhas);
   calRis=db.cfg.riscos.map(x=>{const b=porRisco[x.id];if(!b) return null;const ob=(b.real/b.est-1)*100;return {x,...b,ob,sug:Math.max(0,Math.ceil(ob))}}).filter(Boolean);
   const dv=(sReal/sEst-1)*100, erro=sAbs/sEst*100;
+  // por estimativa: estimado × real, margem planejada × realizada e aditivos
+  let hCont=0,hAdt=0;
+  const porEst=ests.map(e=>{const r=calc(e); hCont+=r.total; hAdt+=r.adt.aprov.h;
+    const sp=(e.demandas||[]).reduce((s,d)=>s+(d.ignorada?0:+d.realSemPasso||0),0);
+    return {e,r,sp,cli:(arq.clientes[e.clienteId]||{}).nome||""}}).filter(x=>x.r.estComReal||x.r.adt.aprov.n||x.sp)
+    .sort((a,b)=>(b.e.fechadaEm||b.e.atualizadoEm||0)-(a.e.fechadaEm||a.e.atualizadoEm||0));
+  const pAdt=hCont?hAdt/hCont*100:0, alvo=+db.cfg.margemAlvo||0;
   $("#calOut").innerHTML=`<div class="kpi" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">
       <div><span>Estimativas com realizado</span><b>${estsCom.size}</b></div><div><span>Linhas medidas</span><b>${nLin}</b></div>
-      <div><span>Desvio geral (real × estimado)</span><b class="${dv>0?"diff up":"diff down"}">${dv>=0?"+":""}${num(dv,0)}%</b></div>
-      <div><span>Erro médio absoluto</span><b>${num(erro,0)}%</b></div></div>
+      <div title="Positivo = a equipe gasta mais que o estimado (subestimando). Negativo = sobra tempo (superestimando)."><span>Viés (real × estimado)</span><b class="${dv>0?"diff up":"diff down"}">${dv>=0?"+":""}${num(dv,0)}%</b></div>
+      <div title="Erro médio absoluto ponderado pelas horas: quanto, em média, cada linha errou para mais ou para menos. Meta: abaixo de 15%."><span>Erro médio absoluto</span><b class="${erro>15?"diff up":"diff down"}">${num(erro,0)}%</b></div>
+      <div title="Horas de aditivos aprovados ÷ horas contratadas, nas estimativas consideradas"><span>Aditivos ÷ contrato</span><b>${num(pAdt,0)}%</b></div></div>
+    ${porEst.length?`<h3 style="margin:6px 0 8px">Por estimativa</h3>
+    <div class="tbl"><table><thead><tr><th>Estimativa</th><th class="n">Estimado*</th><th class="n">Real</th><th class="n">Desvio</th><th class="n">Margem planejada</th><th class="n">Margem real*</th><th class="n">Aditivos aprovados</th></tr></thead><tbody>
+    ${porEst.map(({e,r,sp,cli})=>{const d2=r.estComReal?(r.real/r.estComReal-1)*100:null;return `<tr><td><b>${esc(e.nome||"(sem nome)")}</b> <span class="pill">v${e.versao||1}</span><div class="muted" style="font-size:12px">${esc(cli)}</div></td>
+      <td class="n">${r.estComReal?hm(r.estComReal):"—"}</td><td class="n">${r.estComReal?hm(r.real):"—"}${sp?`<div class="muted" style="font-size:11px">+${hm(sp)} sem passo</div>`:""}</td>
+      <td class="n ${d2>0?"diff up":"diff down"}">${d2==null?"—":(d2>=0?"+":"")+num(d2,0)+"%"}</td>
+      <td class="n">${r.valor?num(r.margemPct,0)+"%":"—"}</td><td class="n ${r.margemRealPct!=null&&r.margemRealPct<alvo?"diff up":""}">${r.margemRealPct==null?"—":num(r.margemRealPct,0)+"%"}</td>
+      <td class="n">${r.adt.aprov.n?`${r.adt.aprov.n} · +${hrs(r.adt.aprov.h)} · ${brl(r.adt.aprov.valor)}<div class="muted" style="font-size:11px">${r.total?num(r.adt.aprov.h/r.total*100,0)+"% do contrato":""}</div>`:"—"}</td></tr>`}).join("")}</tbody></table></div>
+    <p class="muted">* Só nas linhas com realizado. Margem real = valor faturável dessas linhas menos o custo das horas reais (custo/hora do perfil). Aditivos acima de 10–15% do contrato indicam escopo mal fechado na origem.</p>`:""}
     <h3 style="margin:6px 0 8px">Tempo-padrão por processo</h3>
     <div class="tbl"><table><thead><tr><th></th><th>Cód.</th><th>Processo</th><th class="n">Amostras</th><th class="n">Padrão</th><th class="n">Real/unid.</th><th class="n">Desvio</th><th class="n">Variação</th><th>Confiança</th></tr></thead><tbody>
     ${calRows.map((r,i)=>`<tr><td><input type="checkbox" data-calp="${i}" ${r.marcar?"checked":""}></td><td>${esc(r.cod)}</td><td>${esc(r.p.nome)}</td>
       <td class="n">${r.linhas} linha${r.linhas>1?"s":""} · ${r.ests.size} est.</td><td class="n">${num(r.p.min)}</td><td class="n"><b>${num(r.sug)}</b></td>
       <td class="n ${r.desv>0?"diff up":"diff down"}">${r.desv>=0?"+":""}${num(r.desv,0)}%</td><td class="n">${r.cv==null?"—":num(r.cv*100,0)+"%"}</td>
       <td><span class="pill ${r.conf==="Alta"?"h":r.conf==="Média"?"":"w"}">${r.conf}</span></td></tr>`).join("")}</tbody></table></div>
-    <div class="toolbar" style="margin:10px 0 0"><button class="btn pri" id="calAplicar">Aplicar tempos marcados ao banco</button><span class="muted">Sugestão = Σ real ÷ Σ quantidade. Confiança alta: ≥5 linhas em ≥3 estimativas e variação ≤35%. Marcados por padrão: confiança média/alta e desvio ≥ 5%.</span></div>
+    <div class="toolbar" style="margin:10px 0 0"><button class="btn pri" id="calAplicar">Aplicar tempos marcados ao banco</button><span class="muted">Sugestão = Σ real ÷ Σ quantidade (equivalente, quando o processo tem curva de aprendizagem). Confiança alta: ≥5 linhas em ≥3 estimativas e variação ≤35%. Marcados por padrão: confiança média/alta e desvio ≥ 5%.</span></div>
     <h3 style="margin:18px 0 8px">Reserva por nível de risco</h3>
     ${calRis.length?`<div class="tbl"><table><thead><tr><th>Nível</th><th class="n">Demandas medidas</th><th class="n">Estimado</th><th class="n">Real</th><th class="n">Estouro observado</th><th class="n">Reserva atual</th><th class="n">Sugerida</th><th></th></tr></thead><tbody>
     ${calRis.map((r,i)=>`<tr><td>${esc(r.x.nome)}</td><td class="n">${r.dems}</td><td class="n">${hm(r.est)}</td><td class="n">${hm(r.real)}</td>
@@ -4007,7 +4160,8 @@ $("#bkImp").onclick=()=>pickFile(".json",async f=>{
 });
 Object.entries(CFG).forEach(([id,k])=>$("#"+id).addEventListener("change",e=>{
   db.cfg[k]=Math.max(0,+e.target.value||0); if(k==="hdia"||k==="equipe") db.cfg[k]=Math.max(1,db.cfg[k]);
-  persist();
+  if(k==="curva"){db.cfg.curva=Math.min(100,Math.max(50,+e.target.value||100));e.target.value=db.cfg.curva}
+  persist(); if(k==="curva") renderEst();
 }));
 
 /* ================= UTIL ================= */
