@@ -497,7 +497,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="card">
     <h2>Funil comercial</h2>
     <p class="muted">Taxa de conversão das propostas: cada família de estimativas conta uma vez (a versão aprovada, ou a mais recente). Entra no funil ao <b>fechar</b> a estimativa, vira ganha ao <b>registrar a aprovação</b> (ou com o escopo assinado) e perdida ao <b>registrar a perda</b>, com o motivo.</p>
-    <div class="toolbar"><label style="flex-direction:row;align-items:center;gap:6px">Período<select id="funPer" style="width:auto"><option value="90">últimos 90 dias</option><option value="365" selected>últimos 12 meses</option><option value="tudo">tudo</option></select></label></div>
+    <div class="toolbar"><button class="btn" id="funZoho" title="Confere no Zoho Invoice o status de todos os orçamentos vinculados: aceito vira aprovação, recusado vira perda">↻ Atualizar status do Zoho Invoice</button><span class="muted" id="funZohoMsg"></span><label style="flex-direction:row;align-items:center;gap:6px">Período<select id="funPer" style="width:auto"><option value="90">últimos 90 dias</option><option value="365" selected>últimos 12 meses</option><option value="tudo">tudo</option></select></label></div>
     <div id="funilOut"></div>
   </div>
   <div class="card">
@@ -1270,6 +1270,7 @@ function renderEstBar(){
     <span class="pill">v${est.versao||1}</span>
     ${est.aprovacao?`<span class="pill h" title="${esc(est.aprovacao.canal||"")}">Aprovada em ${new Date(est.aprovacao.em).toLocaleDateString("pt-BR")} · ${esc(est.aprovacao.nome)}</span>`:""}
     <span class="pill ${fechada?"st-f":"st-r"}">${fechada?"Fechada em "+new Date(est.fechadaEm||Date.now()).toLocaleDateString("pt-BR"):"Rascunho"}</span>
+    ${est.zoho?`<button class="pill ${est.zoho.divergente?"w":/accepted|invoiced/.test(est.zoho.status)?"h":est.zoho.status==="declined"?"w":""}" id="zPill" title="Orçamento no Zoho Invoice${est.zoho.sync?" · conferido em "+new Date(est.zoho.sync).toLocaleString("pt-BR"):""}${est.zoho.divergente?` · valor no Zoho ${brl(est.zoho.total)} ≠ EstimaCerto ${brl(est.zoho.divergente)}`:""}. Clique para atualizar o status." style="cursor:pointer;border:0">Zoho ${esc(est.zoho.num||"")} · ${esc(Z_ST[est.zoho.status]||est.zoho.status||"")}${est.zoho.divergente?" · valor diferente":""} ↻</button>`:""}
     ${est.perda?`<span class="pill w" title="${esc(est.perda.obs||"")}">Perdida em ${new Date(est.perda.em).toLocaleDateString("pt-BR")} · ${esc(est.perda.motivo)}</span>`:""}
     ${opcDe()?`<span class="pill" title="Proposta com três opções">${opcDe().sel?"Opção escolhida: ":"Na tela: "}${esc(opcDe().nomes[opcNivel()-1])}</span>`:""}
     ${est.arquivada?'<span class="pill st-a">arquivada</span>':""}
@@ -2223,7 +2224,7 @@ function novaVersao(id){
   if(id===est.id) persist();
   const fam=src.familia||src.id, v=Math.max(...Object.values(arq.estimativas).filter(e=>(e.familia||e.id)===fam).map(e=>e.versao||1))+1;
   const t=Date.now(), nid=uid();
-  arq.estimativas[nid]={...clone(src),curvaFix:undefined,gestorEnvio:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,perda:null,correcao:undefined,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
+  arq.estimativas[nid]={...clone(src),curvaFix:undefined,gestorEnvio:undefined,id:nid,familia:fam,versao:v,status:"rascunho",fechadaEm:null,arquivada:false,data:hoje(),criadoEm:t,atualizadoEm:t,aprovacao:null,perda:null,correcao:undefined,zoho:undefined,zohoMovido:undefined,escopo:src.escopo?{...clone(src.escopo),aceites:[]}:undefined,demandas:limparExecucao(src.demandas)};
   Sync.est(nid); save(K_ARQ,arq); abrirEstimativa(nid);
 }
 $("#arqCli").onchange=e=>{arqCliSel=e.target.value;renderArquivo()};
@@ -2287,6 +2288,7 @@ $("#estBar").addEventListener("click",async e=>{
     const cb=document.querySelectorAll('#demList .combo[data-cb="p"] input'); if(cb.length) cb[cb.length-1].focus();
   }else if(id==="btnNovaVersao") novaVersao(est.id);
   else if(id==="btnPerda") registrarPerda();
+  else if(id==="zPill"){const b=document.getElementById("zPill"); b.textContent="Zoho · conferindo…"; try{const [x]=await zSincronizar([est]); uiAlert(x.ok?`Orçamento ${est.zoho.num}: ${Z_ST[est.zoho.status]||est.zoho.status}${x.m.length?" · "+x.m.join("; "):" · sem mudanças"}.${est.zoho.divergente?` O valor no Zoho (${brl(est.zoho.total)}) difere do EstimaCerto (${brl(est.zoho.divergente)}): alguém mudou lá ou a estimativa mudou depois do envio.`:""}`:x.m[0])}catch(err){uiAlert(zErro(err))} renderEst()}
   else if(id==="btnAprov"){
     if(est.aprovacao){
       if(await uiConfirm(`Aprovada por ${est.aprovacao.nome} em ${new Date(est.aprovacao.em).toLocaleString("pt-BR")} (${est.aprovacao.canal||"—"}). Remover o registro?`,{ok:"Remover aprovação",cancel:"Manter"})){est.aprovacao=null;persist();renderEst();renderArquivo()}
@@ -2294,7 +2296,7 @@ $("#estBar").addEventListener("click",async e=>{
     }
     const nome=(await uiPrompt("Quem aprovou (nome do cliente)?")||"").trim(); if(!nome) return;
     const canal=(await uiPrompt("Por onde (WhatsApp, e-mail, assinatura no PDF…)?","WhatsApp")||"").trim();
-    est.aprovacao={nome,canal,em:Date.now()}; delete est.perda; persist(); renderEst(); renderArquivo(); renderFunil(); uiAlert("Aprovação registrada. Próximo passo: enviar ao Zoho Projects e ao Toggl.");
+    est.aprovacao={nome,canal,em:Date.now()}; delete est.perda; persist(); renderEst(); renderArquivo(); renderFunil(); await zRefletir("accepted"); uiAlert("Aprovação registrada. Próximo passo: enviar ao Zoho Projects e ao Toggl.");
   }
   else if(id==="btnSalvarTpl"){
     const nome=(await uiPrompt("Nome do template:",est.nome)||"").trim(); if(!nome) return;
@@ -3172,16 +3174,113 @@ function zErro(e){
 }
 const zCall=(tool,input)=>zMcp.callTool(ZS,tool,input,{cache:false}).then(zPay);
 const zHead=()=>({"X-com-zoho-invoice-organizationid":zOrg});
+// Vínculo com o orçamento (estimate) do Zoho Invoice: status volta para o EstimaCerto e alimenta o funil
+const Z_ST={draft:"rascunho",sent:"enviado",accepted:"aceito",declined:"recusado",invoiced:"faturado",partially_invoiced:"faturado em parte",expired:"vencido"};
+const zEditavel=z=>z&&(z.status==="draft"||z.status==="sent"||!z.status);
+async function zConectar(){
+  zMcp=zMcp||((window.claude&&window.claude.use)?await window.claude.use("mcp").catch(()=>null):null);
+  if(!zMcp) throw {code:"sem_mcp",message:"funciona no link publicado em claude.ai com o conector Zoho Invoice"};
+  if(!zOrg){const orgs=(await zCall("ZohoInvoice_List_all_Organizations",{})).organizations||[]; if(!orgs.length) throw {code:"tool_error",message:"nenhuma organização encontrada"}; zOrg=(orgs.find(o=>o.is_default_org)||orgs[0]).organization_id}
+}
+const zEst=out=>(out&&(out.estimate||out.data&&out.data.estimate))||{};
+const zLinkUrl=z=>`https://invoice.zoho.com/app#/quotes${z&&z.id?"/"+encodeURIComponent(z.id):""}`;
+function gravarOutra(e){if(e===est){persist();return} arq.estimativas[e.id]=e; e.atualizadoEm=Date.now(); save(K_ARQ,arq); Sync.est(e.id)}
+function zAplicar(e,z){   // z = orçamento do Zoho; devolve o que mudou
+  const num=z.estimate_number||(e.zoho||{}).num||"", msgs=[], antes=(e.zoho||{}).status;
+  e.zoho={...(e.zoho||{}),id:z.estimate_id||(e.zoho||{}).id,num,org:zOrg,status:z.status||antes,total:Math.round((+z.total||0)*100)/100,cliente:z.customer_name||(e.zoho||{}).cliente||"",clienteId:z.customer_id||(e.zoho||{}).clienteId,sync:Date.now()};
+  const v=Math.round(calc(e).final*100)/100; e.zoho.divergente=e.zoho.total&&Math.abs(e.zoho.total-v)>1?v:null;
+  if(antes&&antes!==e.zoho.status) msgs.push(`${Z_ST[antes]||antes} → ${Z_ST[e.zoho.status]||e.zoho.status}`);
+  if((z.status==="accepted"||/invoiced/.test(z.status||""))&&!e.aprovacao){
+    if(e.status!=="fechada"){e.status="fechada";e.fechadaEm=Date.now();fixarCurva(e)}
+    e.aprovacao={nome:z.customer_name||"Cliente",canal:`Zoho Invoice (orçamento ${num} aceito)`,em:Date.now()}; delete e.perda; msgs.push("aprovação registrada")}
+  if(z.status==="declined"&&!e.aprovacao&&!e.perda){e.perda={motivo:"Outro",obs:`Recusado no Zoho Invoice (${num}). Defina o motivo em Registrar perda.`,em:Date.now(),zoho:true}; msgs.push("perda registrada (defina o motivo)")}
+  return msgs;
+}
+async function zSincronizar(lista){   // lista de estimativas com vínculo
+  await zConectar(); const res=[];
+  for(const e of lista){
+    try{const z=zEst(await zCall("ZohoInvoice_Get_an_Estimate",{headers:{"X-com-zoho-invoice-organizationid":e.zoho.org||zOrg},path_variables:{estimate_id:e.zoho.id}}));
+      const m=zAplicar(e,z); gravarOutra(e); res.push({e,ok:true,m})}
+    catch(err){res.push({e,ok:false,m:[zErro(err)]})}
+  }
+  renderEst(); renderArquivo(); renderFunil(); return res;
+}
+async function zMarcar(e,alvo){   // reflete no Zoho a aprovação/perda registrada no EstimaCerto
+  await zConectar(); const h={headers:{"X-com-zoho-invoice-organizationid":e.zoho.org||zOrg},path_variables:{estimate_id:e.zoho.id}};
+  if(e.zoho.status==="draft") await zCall("ZohoInvoice_Mark_an_Estimate_as_Sent",h);
+  if(alvo!=="sent") await zCall(alvo==="accepted"?"ZohoInvoice_Mark_an_Estimate_as_Accepted":"ZohoInvoice_Mark_an_Estimate_as_Declined",h);
+  e.zoho.status=alvo; e.zoho.sync=Date.now(); gravarOutra(e);
+}
+async function zRefletir(alvo){
+  if(!est.zoho||!zEditavel(est.zoho)) return;
+  if(!await uiConfirm(`Marcar o orçamento ${est.zoho.num} como ${alvo==="accepted"?"aceito":"recusado"} também no Zoho Invoice?`,{ok:"Marcar no Zoho",cancel:"Só aqui"})) return;
+  try{await zMarcar(est,alvo); renderEst(); uiAlert(`Orçamento ${est.zoho.num} marcado como ${Z_ST[alvo]} no Zoho.`)}catch(err){uiAlert(zErro(err))}
+}
+// Preparar o Zoho em lote: cria os produtos agrupados que faltam (todos os catálogos) e cadastra/vincula os clientes do Arquivo
+async function prepararZoho(itens,depois){
+  const porNome=new Map(itens.map(i=>[norm(i.name),i]));
+  const usados=new Set([catAtual(),...todasEstimativas().map(e=>e.catalogo||"promob")]);
+  const prods=db.catalogos.flatMap(c=>procsCat(c.id).length?zProdutosDe(c.id).map(x=>({...x,cat:c.nome,usado:usados.has(c.id)})):[]).filter(x=>!porNome.has(norm(x.nome))).sort((a,b)=>b.usado-a.usado);
+  let contatos=[]; try{contatos=(await zCall("ZohoInvoice_List_all_Contacts",{headers:zHead(),query_params:{per_page:200}})).contacts||[]}catch(e){uiAlert(zErro(e));return}
+  const porCont=new Map(contatos.map(c=>[norm(c.contact_name),c])), idsCont=new Set(contatos.map(c=>c.contact_id));
+  const clis=Object.values(arq.clientes).filter(c=>!c.excluido).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR")).map(c=>{
+    const lig=c.zohoContato&&idsCont.has(c.zohoContato.id)?c.zohoContato:null, achado=!lig&&(porCont.get(norm(c.nome))||contatos.find(z=>norm(z.company_name)===norm(c.nome)));
+    return {c,lig,achado,acao:lig?"ok":achado?"vincular":"criar"}});
+  const tem=todasEstimativas().reduce((m,e)=>(m[e.clienteId]=(m[e.clienteId]||0)+1,m),{});
+  abrirModal("Preparar Zoho Invoice",`<p class="muted">Tudo de uma vez: os produtos agrupados que o EstimaCerto usa nos orçamentos e o cadastro dos clientes. Nada é apagado nem alterado no que já existe no Zoho.</p>
+    <h3 style="margin:10px 0 4px">Produtos (${prods.length} faltam · ${prods.filter(x=>x.usado).length} dos catálogos que você usa já marcados)</h3>
+    ${prods.length?`<div class="tbl"><table><thead><tr><th style="width:28px"><input type="checkbox" id="zpTodosP"></th><th>Produto</th><th class="n">Preço</th><th>Unid.</th></tr></thead><tbody>${prods.map((x,i)=>`<tr${x.usado?"":' class="muted"'}><td><input type="checkbox" data-zpp="${i}" ${x.usado?"checked":""}></td><td><b>${esc(x.nome)}</b><br><span class="muted" style="font-size:12px">${esc(x.desc)}</span></td><td class="n">${x.unit==="h"?brl(x.rate)+"/h":"pelo orçamento"}</td><td>${esc(x.unit)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="muted" style="font-size:12px">Serviço, sem imposto configurado. O preço do produto é só a referência: cada orçamento leva o preço/hora do perfil de cada demanda.</p>`:'<p class="muted">Todos os produtos agrupados já existem no Zoho.</p>'}
+    <h3 style="margin:14px 0 4px">Clientes</h3>
+    <div class="tbl"><table><thead><tr><th style="width:28px"><input type="checkbox" id="zpTodosC"></th><th>Cliente no EstimaCerto</th><th>No Zoho</th></tr></thead><tbody>${clis.map((x,i)=>`<tr><td>${x.acao==="ok"?"✓":`<input type="checkbox" data-zpc="${i}" ${x.acao==="vincular"||tem[x.c.id]?"checked":""}>`}</td><td>${esc(x.c.nome)} <span class="muted">· ${tem[x.c.id]||0} estimativa${tem[x.c.id]===1?"":"s"}</span></td><td>${x.acao==="ok"?`vinculado a <b>${esc(x.lig.nome)}</b>`:x.acao==="vincular"?`vincular a <b>${esc(x.achado.contact_name)}</b> (já existe)`:`<span class="muted">cadastrar como cliente novo</span>`}</td></tr>`).join("")}</tbody></table></div>
+    <div id="zpMsg" style="margin-top:8px"></div>`,
+    [{label:"Criar e vincular selecionados",pri:true,id:"zpOk",fn:async()=>{
+      const selP=prods.filter((x,i)=>{const b=document.querySelector(`[data-zpp="${i}"]`);return b&&b.checked}), selC=clis.filter((x,i)=>{const b=document.querySelector(`[data-zpc="${i}"]`);return b&&b.checked});
+      const novos=selC.filter(x=>x.acao==="criar").length;
+      if(!selP.length&&!selC.length) return;
+      if(!await uiConfirm(`No Zoho Invoice: criar ${selP.length} produto${selP.length===1?"":"s"}, cadastrar ${novos} cliente${novos===1?"":"s"} novo${novos===1?"":"s"} e vincular ${selC.length-novos} existente${selC.length-novos===1?"":"s"}?`,{ok:"Criar no Zoho"})) return;
+      $("#zpOk").disabled=true; const msg=$("#zpMsg"), erros=[]; let nP=0,nC=0,nV=0;
+      for(const x of selP){msg.innerHTML=`<div class="msg">Criando produto ${nP+1} de ${selP.length}: ${esc(x.nome)}…</div>`;
+        try{await zCall("ZohoInvoice_Create_an_Item",{headers:zHead(),body:{name:x.nome,rate:x.rate,description:x.desc,product_type:"service",unit:x.unit}});nP++}catch(e){erros.push(`${x.nome}: ${zErro(e)}`)}}
+      for(const x of selC){msg.innerHTML=`<div class="msg">Clientes: ${esc(x.c.nome)}…</div>`;
+        try{if(x.acao==="vincular"){x.c.zohoContato={id:x.achado.contact_id,nome:x.achado.contact_name};nV++}
+          else{const o=await zCall("ZohoInvoice_Create_a_Contact",{headers:zHead(),body:{contact_name:x.c.nome.slice(0,200),company_name:x.c.nome.slice(0,200),language_code:"pt"}}); const ct=(o&&(o.contact||o.data&&o.data.contact))||{}; if(ct.contact_id){x.c.zohoContato={id:ct.contact_id,nome:ct.contact_name||x.c.nome};nC++} else erros.push(`${x.c.nome}: o Zoho não devolveu o cadastro`)}
+          Sync.cli&&Sync.cli(x.c.id)}catch(e){erros.push(`${x.c.nome}: ${zErro(e)}`)}}
+      save(K_ARQ,arq); persist();
+      msg.innerHTML=`<div class="msg ${erros.length?"err":"ok"}">${nP} produto${nP===1?"":"s"} criado${nP===1?"":"s"} · ${nC} cliente${nC===1?"":"s"} cadastrado${nC===1?"":"s"} · ${nV} vinculado${nV===1?"":"s"}.${erros.length?"<br>"+erros.map(esc).join("<br>"):""}</div>`;
+      $("#zpOk").textContent="Concluído"; if(depois) await depois().catch(()=>{});
+    }}]);
+  const tp=$("#zpTodosP"); if(tp) tp.onchange=()=>document.querySelectorAll("[data-zpp]").forEach(b=>b.checked=tp.checked);
+  const tc=$("#zpTodosC"); if(tc) tc.onchange=()=>document.querySelectorAll("[data-zpc]").forEach(b=>b.checked=tc.checked);
+}
+const zFamilia=()=>todasEstimativas().filter(e=>e!==est&&(e.familia||e.id)===(est.familia||est.id)&&e.zoho&&zEditavel(e.zoho)).sort((a,b)=>(b.versao||1)-(a.versao||1))[0];
+// Produtos do Zoho agrupados: um serviço por fase do catálogo, um serviço geral (hora técnica) e um para itens de valor fixo
+const zNomeFase=(cat,f)=>`${catNome(cat)} · ${f}`.slice(0,100);
+const zNomeGeral=cat=>`${catNome(cat)} · Serviço técnico (hora)`.slice(0,100);
+const zNomeFixo=cat=>`${catNome(cat)} · Itens e materiais`.slice(0,100);
+function zProdutosDe(cat){
+  const fs=[...new Set(procsCat(cat).map(p=>p.fase).filter(Boolean))].sort((a,b)=>fases().indexOf(a)-fases().indexOf(b));
+  const preco=+perfilEst().preco||0;
+  return [...fs.map(f=>({nome:zNomeFase(cat,f),desc:(DESC_FASE[f]||`Serviços de ${f}`).slice(0,2000),rate:preco,unit:"h"})),
+    {nome:zNomeGeral(cat),desc:`Hora técnica de ${catNome(cat)}: análise, cadastro, testes e entrega.`,rate:preco,unit:"h"},
+    {nome:zNomeFixo(cat),desc:"Itens de compra e serviços de valor fixo orçados na estimativa.",rate:1,unit:"un"}];
+}
 function linhasOrcamento(modo){
+  const cat=catAtual();
   const h=(v,d)=>Math.round(v/60*fatorDem(d)*100)/100, minD=d=>d.linhas.reduce((a,l)=>a+lineMin(l),0);
   const dems=est.demandas.filter(d=>contaDem(d)&&d.linhas.length), rc=calc(), taxa=d=>rc.porDemVal[est.demandas.indexOf(d)].taxa;
   const resumo=d=>d.linhas.map(l=>{const p=proc(l.cod);return `${l.qtd}× ${p?p.nome:l.desc}${l.det?" ("+l.det+")":""}`}).join("; ").slice(0,1900);
   // itens em medida de valor (R$ por unidade) viram linhas próprias no orçamento
-  const fixas=dems.flatMap(d=>d.linhas.filter(l=>lineValor(l)>0).map(l=>({name:((proc(l.cod)||{}).nome||l.desc||"Item").slice(0,100),description:`${d.nome}${l.det?" · "+l.det:""}`.slice(0,1900),quantity:arredMed(+l.qtd||0,medLinha(l)),rate:Math.round(valorUnit(l)*100)/100,unit:medLinha(l).sigla})));
+  const fixas=dems.flatMap(d=>d.linhas.filter(l=>lineValor(l)>0).map(l=>({produto:zNomeFixo(cat),name:((proc(l.cod)||{}).nome||l.desc||"Item").slice(0,100),description:`${d.nome}${l.det?" · "+l.det:""}`.slice(0,1900),quantity:arredMed(+l.qtd||0,medLinha(l)),rate:Math.round(valorUnit(l)*100)/100,unit:medLinha(l).sigla})));
   if(modo==="unica"){
     const qt=Math.round(dems.reduce((s,d)=>s+h(minD(d),d),0)*100)/100, val=dems.reduce((s,d)=>s+h(minD(d),d)*taxa(d),0);
-    return [...(qt?[{name:(catNome(catAtual())+" — "+(est.nome||"")).slice(0,100),description:("Demandas: "+dems.map(d=>d.nome).join("; ")).slice(0,1900),quantity:qt,rate:Math.round(val/qt*100)/100}]:[]),...fixas]}
-  return [...dems.map(d=>({name:d.nome.slice(0,100),description:resumo(d),quantity:h(minD(d),d),rate:Math.round(taxa(d)*100)/100})).filter(l=>l.quantity>0),...fixas];
+    return [...(qt?[{produto:zNomeGeral(cat),name:(catNome(catAtual())+" — "+(est.nome||"")).slice(0,100),description:("Demandas: "+dems.map(d=>d.nome).join("; ")).slice(0,1900),quantity:qt,rate:Math.round(val/qt*100)/100}]:[]),...fixas]}
+  if(modo==="fase"){
+    const g={}; dems.forEach(d=>d.linhas.forEach(l=>{if(lineValor(l)>0) return; const f=lineFase(l), x=g[f]||(g[f]={h:0,v:0,dems:new Set()}); const hh=lineMin(l)*fatorDem(d)/60; x.h+=hh; x.v+=hh*taxa(d); x.dems.add(d.nome)}));
+    return [...Object.entries(g).filter(([,x])=>x.h>0).sort((a,b)=>fases().indexOf(a[0])-fases().indexOf(b[0])).map(([f,x])=>{const q=Math.round(x.h*100)/100;
+      return {produto:procsCat(cat).some(p=>p.fase===f)?zNomeFase(cat,f):zNomeGeral(cat),name:f.slice(0,100),description:(`${DESC_FASE[f]||""} Demandas: ${[...x.dems].join("; ")}.`).trim().slice(0,1900),quantity:q,rate:q?Math.round(x.v/q*100)/100:0}}),...fixas];
+  }
+  return [...dems.map(d=>({produto:zNomeGeral(cat),name:d.nome.slice(0,100),description:resumo(d),quantity:h(minD(d),d),rate:Math.round(taxa(d)*100)/100})).filter(l=>l.quantity>0),...fixas];
 }
 // desconto da estimativa aplicado sobre o subtotal das linhas do Zoho (valor fixo, 2 casas)
 function zDesconto(sub){const cm=comercialDe();const d=cm.descTipo==="pct"?sub*(+cm.desc||0)/100:Math.min(sub,+cm.desc||0);return Math.round(Math.max(0,d)*100)/100}
@@ -3213,13 +3312,32 @@ $("#btnZoho").onclick=async()=>{
       </div>
       <div class="row" style="margin-top:8px"><label style="flex:1;min-width:240px">Cliente selecionado<select id="zCli"><option value="">— busque e escolha —</option></select></label></div>
       <div class="row" style="margin-top:8px">
-        <label style="flex:1;min-width:240px">Item do Zoho para as linhas (ex.: hora técnica)<select id="zItem">${items.map(i=>`<option value="${esc(i.item_id)}">${esc(i.name)} · ${brl(+i.rate||0)}/${esc(i.unit||"un")}</option>`).join("")}</select></label>
-        <label>Linhas<select id="zModo"><option value="demanda">uma por demanda</option><option value="unica">linha única</option></select></label>
+        <label>Linhas<select id="zModo"><option value="fase">uma por fase (produto agrupado)</option><option value="demanda">uma por demanda</option><option value="unica">linha única</option></select></label>
         <label>Validade<input type="date" id="zVenc" value="${venc}"></label>
       </div>
-      <p class="muted">Quantidade = horas com as reservas de risco · preço = preço/hora do perfil de cada demanda. Nome e descrição de cada linha vêm da demanda.</p>
-      <div id="zPrev"></div><div id="zRes"></div>`;
-    const prev=()=>{const ls=linhasOrcamento($("#zModo").value), sub=ls.reduce((s,l)=>s+l.quantity*l.rate,0), dz=zDesconto(sub), fe=calc().fech;
+      <div id="zProd" style="margin-top:8px"></div>
+      <p class="muted">Quantidade = horas com as reservas de risco · preço = preço/hora do perfil de cada demanda. Cada linha usa o produto agrupado do Zoho (por fase, hora técnica ou itens de valor fixo).</p>
+      <div id="zPrev"></div><div id="zRes"></div>
+      <div id="zVinc" style="margin-top:8px"></div>`;
+    const alvo=est.zoho?est:zFamilia();
+    $("#zVinc").innerHTML=alvo?`<div class="msg">${est.zoho?"Esta estimativa":"A versão v"+(alvo.versao||1)}${est.zoho?"":" desta estimativa"} está vinculada ao orçamento <a href="${zLinkUrl(alvo.zoho)}" target="_blank" rel="noopener"><b>${esc(alvo.zoho.num||"")}</b></a> · ${esc(alvo.zoho.cliente||"")} · ${esc(Z_ST[alvo.zoho.status]||alvo.zoho.status||"")} · ${brl(alvo.zoho.total||0)}.${zEditavel(alvo.zoho)?" Você pode atualizá-lo com os valores de agora em vez de criar outro.":" Ele já não pode ser alterado; crie um novo se a proposta mudou."}</div>`
+      :`<p class="muted" style="font-size:12px">Já criou o orçamento direto no Zoho? <button class="btn sm" id="zLigar">Vincular a um orçamento existente</button></p>`;
+    const lg=$("#zLigar"); if(lg) lg.onclick=async()=>{
+      lg.disabled=true; lg.textContent="buscando…";
+      try{const ligados=new Set(todasEstimativas().map(e=>e.zoho&&e.zoho.id).filter(Boolean));
+        const es=((await zCall("ZohoInvoice_List_all_Estimates",{headers:zHead(),query_params:{per_page:100}})).estimates||[]).filter(z=>!ligados.has(z.estimate_id));
+        if(!es.length){$("#zVinc").innerHTML='<p class="muted">Nenhum orçamento sem vínculo no Zoho.</p>';return}
+        $("#zVinc").innerHTML=`<div class="row"><label style="flex:1">Orçamento do Zoho<select id="zLigSel">${es.map(z=>`<option value="${esc(z.estimate_id)}">${esc(z.estimate_number)} · ${esc(z.customer_name||"")} · ${brl(+z.total||0)} · ${esc(Z_ST[z.status]||z.status)} · ${esc(z.date||"")}</option>`).join("")}</select></label><button class="btn" id="zLigOk">Vincular</button></div>`;
+        $("#zLigOk").onclick=async()=>{const id=$("#zLigSel").value; try{const z=zEst(await zCall("ZohoInvoice_Get_an_Estimate",{headers:zHead(),path_variables:{estimate_id:id}})); const m=zAplicar(est,z); persist(); fecharModal(); renderEst(); renderArquivo(); renderFunil(); uiAlert(`Vinculado ao orçamento ${est.zoho.num}.${m.length?" "+m.join("; ")+".":""}${est.zoho.divergente?` Atenção: o valor no Zoho (${brl(est.zoho.total)}) é diferente do EstimaCerto (${brl(est.zoho.divergente)}).`:""}`)}catch(err){uiAlert(zErro(err))}};
+      }catch(err){$("#zVinc").innerHTML=`<div class="msg err">${esc(zErro(err))}</div>`}
+    };
+    let zItens=items; const porNome=()=>new Map(zItens.map(i=>[norm(i.name),i.item_id]));
+    const falta=()=>{const m=porNome(); return zProdutosDe(catAtual()).filter(x=>!m.has(norm(x.nome)))};
+    const statusProd=()=>{const f=falta(), ls=linhasOrcamento($("#zModo").value), m=porNome(), semUso=ls.filter(l=>!m.has(norm(l.produto)));
+      $("#zProd").innerHTML=f.length?`<div class="msg">${zProdutosDe(catAtual()).length-f.length} de ${zProdutosDe(catAtual()).length} produtos de ${esc(catNome(catAtual()))} já estão no Zoho.${semUso.length?` <b>Este orçamento precisa de ${semUso.length} que faltam.</b>`:""} <button class="btn sm" id="zPrep">Preparar Zoho: produtos e clientes</button></div>`
+        :`<p class="muted" style="font-size:12px">Produtos agrupados de ${esc(catNome(catAtual()))} prontos no Zoho. <button class="btn sm" id="zPrep">Produtos e clientes…</button></p>`;
+      $("#zPrep").onclick=()=>prepararZoho(zItens,async()=>{zItens=(await zCall("ZohoInvoice_List_all_Active_Items",{headers:zHead(),query_params:{per_page:200}})).items||[]; statusProd(); buscar()})};
+    const prev=()=>{statusProd(); const ls=linhasOrcamento($("#zModo").value), sub=ls.reduce((s,l)=>s+l.quantity*l.rate,0), dz=zDesconto(sub), fe=calc().fech;
       $("#zPrev").innerHTML=`<div class="tbl"><table><thead><tr><th>Linha</th><th class="n">Horas</th><th class="n">Valor</th></tr></thead><tbody>${ls.map(l=>`<tr><td>${esc(l.name)}</td><td class="n">${num(l.quantity,2)}</td><td class="n">${brl(l.quantity*l.rate)}</td></tr>`).join("")}<tr><td><b>Subtotal</b></td><td class="n"><b>${num(ls.reduce((s,l)=>s+l.quantity,0),2)}</b></td><td class="n"><b>${brl(sub)}</b></td></tr>
         ${dz?`<tr><td>${esc(fe.descRot)}${fe.descTipo==="pct"?` (${num(fe.pct)}%)`:""}</td><td></td><td class="n">− ${brl(dz)}</td></tr><tr><td><b>Total</b></td><td></td><td class="n"><b>${brl(sub-dz)}</b></td></tr>`:""}</tbody></table></div>
         <p class="muted" style="font-size:12px">Termos e condições no Zoho: ${esc(condTexto(fe.pg))}</p>`};
@@ -3229,30 +3347,44 @@ $("#btnZoho").onclick=async()=>{
       const q=$("#zBusca").value.trim(); $("#zCli").innerHTML='<option value="">buscando…</option>';
       try{
         const cs=(await zCall("ZohoInvoice_List_all_Contacts",{headers:zHead(),query_params:{per_page:50,...(q?{search_text:q}:{})}})).contacts||[];
+        const mem=(alvo&&alvo.zoho.clienteId)?{id:alvo.zoho.clienteId,nome:alvo.zoho.cliente}:(arq.clientes[est.clienteId]||{}).zohoContato;
+        if(mem&&mem.id&&!cs.some(c=>c.contact_id===mem.id)) cs.unshift({contact_id:mem.id,contact_name:mem.nome||"cliente vinculado"});
+        if(mem&&mem.id){const i=cs.findIndex(c=>c.contact_id===mem.id); if(i>0) cs.unshift(...cs.splice(i,1))}
         $("#zCli").innerHTML=cs.length?cs.map(c=>`<option value="${esc(c.contact_id)}">${esc(c.contact_name)}${c.company_name&&c.company_name!==c.contact_name?" · "+esc(c.company_name):""}</option>`).join(""):'<option value="">nenhum cliente encontrado</option>';
       }catch(e){$("#zCli").innerHTML='<option value="">—</option>';$("#zRes").innerHTML=`<div class="msg err">${esc(zErro(e))}</div>`}
     };
     $("#zBuscar").onclick=buscar; $("#zBusca").onkeydown=e=>{if(e.key==="Enter")buscar()};
     if(est.nome){$("#zBusca").value=est.nome.split(/[–—-]/).pop().trim();}
     buscar();
-    $("#mFoot").insertAdjacentHTML("afterbegin",'<button class="btn pri" id="zCriar">Criar orçamento no Zoho</button>');
-    $("#zCriar").onclick=async()=>{
-      const cli=$("#zCli").value, item=$("#zItem").value; if(!cli||!item){uiAlert("Escolha o cliente e o item.");return}
-      const ls=linhasOrcamento($("#zModo").value), r=calc(), c=db.cfg, sub=ls.reduce((s,l)=>s+l.quantity*l.rate,0), dz=zDesconto(sub);
-      if(!await uiConfirm(`Criar orçamento de ${brl(sub-dz)}${dz?` (com ${brl(dz)} de desconto)`:""} (${ls.length} linhas) no Zoho Invoice?`)) return;
-      $("#zCriar").disabled=true; $("#zRes").innerHTML='<div class="msg">Criando orçamento…</div>';
+    $("#mFoot").insertAdjacentHTML("afterbegin",`${alvo&&zEditavel(alvo.zoho)?`<button class="btn pri" id="zAtu">Atualizar ${esc(alvo.zoho.num||"orçamento")}</button>`:""}<button class="btn ${alvo&&zEditavel(alvo.zoho)?"":"pri"}" id="zCriar">Criar ${alvo?"outro ":""}orçamento no Zoho</button>`);
+    $("#zForm").insertAdjacentHTML("beforeend",`<label style="flex-direction:row;align-items:center;gap:6px;margin-top:6px;font-weight:400"><input type="checkbox" id="zEnviado"${est.status==="fechada"?" checked":""}> marcar como enviado no Zoho (a proposta já foi ao cliente)</label>`);
+    const enviar=async atualizar=>{
+      const cli=$("#zCli").value; if(!cli){uiAlert("Escolha o cliente. Se ele não existe no Zoho, use “Preparar Zoho” para cadastrá-lo.");return}
+      const ls=linhasOrcamento($("#zModo").value), mp=porNome(), sem=[...new Set(ls.map(l=>l.produto).filter(n=>!mp.has(norm(n))))];
+      if(sem.length){uiAlert(`Faltam no Zoho os produtos: ${sem.join(", ")}. Clique em “Preparar Zoho” para criá-los de uma vez.`);return}
+      const r=calc(), c=db.cfg, sub=ls.reduce((s,l)=>s+l.quantity*l.rate,0), dz=zDesconto(sub);
+      if(!await uiConfirm(`${atualizar?`Atualizar o orçamento ${alvo.zoho.num} para`:"Criar orçamento de"} ${brl(sub-dz)}${dz?` (com ${brl(dz)} de desconto)`:""} (${ls.length} linhas) no Zoho Invoice?`)) return;
+      $("#zCriar").disabled=true; if($("#zAtu")) $("#zAtu").disabled=true; $("#zRes").innerHTML=`<div class="msg">${atualizar?"Atualizando":"Criando"} orçamento…</div>`;
       try{
-        const out=await zCall("ZohoInvoice_Create_an_Estimate",{headers:zHead(),body:{
+        const corpo={
           customer_id:cli,date:hoje(),expiry_date:$("#zVenc").value,reference_number:(est.nome||"").slice(0,50),
-          line_items:ls.map((l,i)=>({item_id:item,name:l.name,description:l.description,quantity:l.quantity,rate:l.rate,unit:l.unit||"h",item_order:i+1})),
+          line_items:ls.map((l,i)=>({item_id:mp.get(norm(l.produto)),name:l.name,description:l.description,quantity:l.quantity,rate:l.rate,unit:l.unit||"h",item_order:i+1})),
           ...(dz?{discount:dz,discount_type:"entity_level",is_discount_before_tax:true}:{}),
           terms:condTexto(r.fech.pg).slice(0,2000),
-          notes:`Estimativa EstimaCerto: ${num(r.base/60)} h técnicas + ${num(r.res/60)} h de reservas de risco = ${num(r.total/60)} h. Prazo estimado: ${num(Math.ceil(r.dias*10)/10)} dias úteis.`
-        }});
-        const e=(out&&(out.estimate||out.data&&out.data.estimate))||{};
-        $("#zRes").innerHTML=`<div class="msg ok">Orçamento criado${e.estimate_number?` (${esc(e.estimate_number)})`:""}. <a href="https://invoice.zoho.com/app#/quotes${e.estimate_id?"/"+encodeURIComponent(e.estimate_id):""}" target="_blank" rel="noopener">Abrir no Zoho Invoice</a></div>`;
-      }catch(err){$("#zRes").innerHTML=`<div class="msg err">${esc(zErro(err))} ${err&&err.code==="server_unavailable"?"Confira no Zoho se o orçamento não foi criado antes de tentar de novo.":""}</div>`;$("#zCriar").disabled=false}
+          notes:`Estimativa EstimaCerto: ${num(r.base/60)} h técnicas + ${num(r.res/60)} h de reservas de risco = ${num(r.total/60)} h. Prazo estimado: ${num(Math.ceil(r.dias*10)/10)} dias úteis.${est.versao>1?` Versão ${est.versao}.`:""}`
+        };
+        const out=atualizar?await zCall("ZohoInvoice_Update_an_Estimate",{headers:{"X-com-zoho-invoice-organizationid":alvo.zoho.org||zOrg},path_variables:{estimate_id:alvo.zoho.id},body:{...corpo,custom_fields:[]}})
+          :await zCall("ZohoInvoice_Create_an_Estimate",{headers:zHead(),body:corpo});
+        const e=zEst(out);
+        if(atualizar&&alvo!==est){const vAnt=alvo.versao||1; est.zoho={...alvo.zoho}; delete alvo.zoho; alvo.zohoMovido=`${est.zoho.num} passou para a v${est.versao||1}`; gravarOutra(alvo); est.zoho.deVersao=vAnt}
+        zAplicar(est,{status:atualizar?alvo.zoho&&alvo.zoho.status||(est.zoho||{}).status:"draft",...e});
+        const cliNome=($("#zCli").selectedOptions[0]||{}).textContent||""; arq.clientes[est.clienteId]&&(arq.clientes[est.clienteId].zohoContato={id:cli,nome:cliNome.split(" · ")[0]});
+        if($("#zEnviado").checked&&est.zoho.status==="draft"){try{await zMarcar(est,"sent")}catch(_){}}
+        persist(); save(K_ARQ,arq); renderEst(); renderArquivo(); renderFunil();
+        $("#zRes").innerHTML=`<div class="msg ok">Orçamento ${atualizar?"atualizado":"criado"}${est.zoho.num?` (${esc(est.zoho.num)})`:""} e vinculado a esta estimativa · ${esc(Z_ST[est.zoho.status]||"")}. <a href="${zLinkUrl(est.zoho)}" target="_blank" rel="noopener">Abrir no Zoho Invoice</a></div>`;
+      }catch(err){$("#zRes").innerHTML=`<div class="msg err">${esc(zErro(err))} ${err&&err.code==="server_unavailable"?"Confira no Zoho se o orçamento não foi "+(atualizar?"alterado":"criado")+" antes de tentar de novo.":""}</div>`;$("#zCriar").disabled=false;if($("#zAtu")) $("#zAtu").disabled=false}
     };
+    $("#zCriar").onclick=()=>enviar(false); if($("#zAtu")) $("#zAtu").onclick=()=>enviar(true);
   }catch(e){const st=$("#zSt"); if(st){st.className="msg err";st.textContent=zErro(e)}}
 };
 
@@ -3261,6 +3393,13 @@ const CFG={cMargem:"margemAlvo",cHdia:"hdia",cEquipe:"equipe",cGest:"gest",cOti:
 const EMP={eNome:"nome",eAss:"assinatura",eCargo:"cargo",eCont:"contato",eMantra:"mantra",eMail:"email",eZap:"whatsapp"};
 Object.entries(EMP).forEach(([id,k])=>$("#"+id).addEventListener("change",e=>{db.cfg.empresa[k]=e.target.value.trim();persist()}));
 $("#funPer").addEventListener("change",renderFunil);
+$("#funZoho").onclick=async()=>{const lista=todasEstimativas().filter(e=>e.zoho&&e.zoho.id&&!/invoiced/.test(e.zoho.status||"")), msg=$("#funZohoMsg");
+  if(!lista.length){msg.textContent="Nenhuma estimativa vinculada a orçamento do Zoho (os criados pelo EstimaCerto passam a ser vinculados).";return}
+  $("#funZoho").disabled=true; msg.textContent=`Conferindo ${lista.length} orçamento${lista.length>1?"s":""}…`;
+  try{const rs=await zSincronizar(lista), mud=rs.filter(x=>x.ok&&x.m.length), err=rs.filter(x=>!x.ok), div=rs.filter(x=>x.ok&&x.e.zoho.divergente);
+    msg.innerHTML=`${rs.length-err.length} conferido${rs.length-err.length===1?"":"s"}${mud.length?` · <b>${mud.map(x=>`${esc(x.e.zoho.num)}: ${esc(x.m.join(", "))}`).join(" · ")}</b>`:" · sem mudanças"}${div.length?` · <span class="diff up">valor diferente no Zoho: ${div.map(x=>esc(x.e.zoho.num)).join(", ")}</span>`:""}${err.length?` · <span class="diff up">${err.length} com erro: ${esc(err[0].m[0])}</span>`:""}`}
+  catch(e){msg.textContent=zErro(e)}
+  $("#funZoho").disabled=false};
 $("#cMc").addEventListener("change",e=>{db.cfg.mc=e.target.checked;persist();renderEst()});
 $("#eFer").addEventListener("change",e=>{
   db.cfg.feriados=e.target.value.split(/\n|,|;/).map(x=>x.trim()).filter(Boolean).map(x=>{const m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(x);return m?`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`:/^\d{4}-\d{2}-\d{2}$/.test(x)?x:null}).filter(Boolean);
@@ -4769,11 +4908,12 @@ function renderCorr(r){const b=$("#corrBox"); if(!b) return; const fech=est.stat
 // Funil comercial: por família (vale a versão mais recente), proposta = estimativa fechada
 const MOTIVOS_PERDA=["Preço","Prazo","Escolheu concorrente","Projeto adiado ou cancelado","Sem resposta do cliente","Escopo não atendia","Outro"];
 function registrarPerda(){
+  if(est.perda&&est.perda.zoho){const m=est.perda; delete est.perda; registrarPerda(); est.perda=m; $("#pdObs").value=""; const b=$("#mFoot").querySelector("button"); return}
   if(est.perda){uiConfirm(`Perdida em ${new Date(est.perda.em).toLocaleDateString("pt-BR")} · ${est.perda.motivo}${est.perda.obs?" — "+est.perda.obs:""}. Remover o registro?`,{ok:"Remover perda",cancel:"Manter"}).then(ok=>{if(ok){delete est.perda;persist();renderEst();renderArquivo();renderFunil()}});return}
   abrirModal("Registrar perda — "+(est.nome||"estimativa"),`<p class="muted">A proposta não virou contrato. O motivo alimenta o funil comercial (aba Calibração).</p>
     <label>Motivo<select id="pdMot">${MOTIVOS_PERDA.map(m=>`<option>${esc(m)}</option>`).join("")}</select></label>
     <label style="margin-top:8px">Observação (opcional)<input id="pdObs" placeholder="ex.: fechou com concorrente por 20% a menos"></label>`,
-    [{label:"Registrar perda",pri:true,fn:()=>{est.perda={motivo:$("#pdMot").value,obs:$("#pdObs").value.trim(),em:Date.now()};fecharModal();persist();renderEst();renderArquivo();renderFunil()}}]);
+    [{label:"Registrar perda",pri:true,fn:async()=>{est.perda={motivo:$("#pdMot").value,obs:$("#pdObs").value.trim(),em:Date.now()};fecharModal();persist();renderEst();renderArquivo();renderFunil();await zRefletir("declined")}}]);
 }
 function renderFunil(){
   const out=$("#funilOut"); if(!out) return;
@@ -4801,7 +4941,7 @@ function renderFunil(){
     </div>
     ${P.length?`<h3 style="margin:14px 0 6px">Motivos de perda</h3><p>${Object.entries(mot).sort((a,b)=>b[1]-a[1]).map(([m,n])=>`<span class="pill w">${esc(m)} · ${n}</span>`).join(" ")}</p>`:""}
     ${grupo("cat","Categoria")}${grupo("classe","Classe")}${grupo("opc","Opção escolhida")}
-    ${A.length?`<h3 style="margin:14px 0 6px">Em aberto</h3><div class="tbl"><table><tbody>${A.sort((a,b)=>a.t0-b.t0).map(x=>`<tr><td>${esc(x.cli)} · ${esc(x.e.nome)} v${x.e.versao||1}</td><td class="n">${num((Date.now()-x.t0)/864e5,0)} dias</td><td class="n">${brl(x.valor)}</td></tr>`).join("")}</tbody></table></div>`:""}`;
+    ${A.length?`<h3 style="margin:14px 0 6px">Em aberto</h3><div class="tbl"><table><tbody>${A.sort((a,b)=>a.t0-b.t0).map(x=>`<tr><td>${esc(x.cli)} · ${esc(x.e.nome)} v${x.e.versao||1}${x.e.zoho?` <span class="pill">${esc(x.e.zoho.num)} · ${esc(Z_ST[x.e.zoho.status]||"")}</span>`:""}</td><td class="n">${num((Date.now()-x.t0)/864e5,0)} dias</td><td class="n">${brl(x.valor)}</td></tr>`).join("")}</tbody></table></div>`:""}`;
 }
 /* ================= MONTAGEM (banco por pontos, obras, calibração, ponte com o precificador) ================= */
 let mObraId=null;

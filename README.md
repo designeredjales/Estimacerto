@@ -427,3 +427,11 @@ Aba **Montagem**, separada das estimativas de produto, mas no mesmo banco (sincr
 ## Montagem: revisão de pesos (v2)
 
 Critério: 1 ponto = 30 min de um montador, ciclo completo do item (desembalar, posicionar, nivelar, fixar, unir e regular), sem deslocamento e espera. Pesos revisados: inferior 3, aéreo 2,5, torre 4, roupeiro 5, painel 2, bancada 2, porta de correr 2, recorte 0,75, tomada 0,75, adaptação 3, especial 4, LED 1,5, eletro/cuba 1,5, regulagem final 3 por ambiente, descarga e limpeza 2 por ambiente, e o evento novo MTG-E09 gaveta ou basculante 0,5. Na migração, só mudam os itens que ainda estavam no peso antigo: o que já foi ajustado à mão fica como está.
+
+## Zoho Invoice: orçamentos vinculados, produtos agrupados e clientes
+
+- **Preparar Zoho (em lote):** no modal “Orçamento Zoho Invoice”, cria de uma vez os produtos agrupados que faltam (um serviço por fase do catálogo, um “Serviço técnico (hora)” e um “Itens e materiais”; já marcados os dos catálogos em uso) e cadastra ou vincula os clientes do Arquivo (cliente com o mesmo nome no Zoho é vinculado, não duplicado). Nada existente no Zoho é alterado.
+- **Linhas por fase:** padrão novo; cada linha usa o produto da fase. Continuam as opções por demanda e linha única.
+- **Vínculo:** o orçamento criado fica ligado à estimativa (número, status, valor). Reabrir oferece **atualizar** o mesmo orçamento (inclusive a partir de uma nova versão, que herda o vínculo) em vez de criar outro. Dá para vincular um orçamento criado direto no Zoho.
+- **Status de volta:** a etiqueta “Zoho EST-… · status ↻” na barra da estimativa e o botão “Atualizar status do Zoho Invoice” no Funil conferem no Zoho: aceito ou faturado vira aprovação, recusado vira perda (com motivo a definir). Avisa quando o valor no Zoho difere do EstimaCerto.
+- **Ida:** registrar aprovação ou perda no EstimaCerto oferece marcar o orçamento como aceito ou recusado no Zoho; ao criar, pode marcar como enviado.
